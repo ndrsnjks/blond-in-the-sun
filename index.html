@@ -1075,6 +1075,19 @@ function areaCorners({ s, w, n, e }) {
   return [[w, n], [e, n], [e, s], [w, s]];
 }
 
+// Waits until the buildings in view are loaded. Without them, every venue would seem to be in the sun.
+// areTilesLoaded() alone isn't enough: before the map is ready, and right after a jump, it's still
+// true for the tiles from before.
+const MAP_WAIT_MS = 15000;
+async function mapSettled() {
+  const giveUpAt = Date.now() + MAP_WAIT_MS;
+  while (!shadowLayerReady || needsShadowRefresh || !map.areTilesLoaded()) {
+    const left = giveUpAt - Date.now();
+    if (left <= 0) throw new Error('The map is still loading. Please try again in a moment.');
+    await Promise.race([map.once('idle'), new Promise(r => setTimeout(r, left))]);
+  }
+}
+
 // Collect every building that could cast a shadow into the area. Reads the loaded
 // map tiles, which reach beyond the viewport.
 function collectBuildings({ s, w, n, e }) {
@@ -1378,10 +1391,9 @@ function updateSearchBtn() {
 }
 
 // Venues with any kind of outdoor seating, plus terraces mapped as their own shape
-async function fetchCafes({ s, w, n, e }) {
-  const bbox = `${s},${w},${n},${e}`;
-  const elements = await queryOverpass(`
-[out:json][timeout:60][maxsize:33554432];
+async function fetchCafes(area) {
+  const { elements, outdatedSince } = await loadArea('venues', area, bbox => `
+[out:json][timeout:15][maxsize:33554432];
 (
   nwr["amenity"~"^(cafe|restaurant|bar|pub|ice_cream)$"]["outdoor_seating"]["outdoor_seating"!="no"](${bbox});
   nwr["amenity"="biergarten"](${bbox});
@@ -1392,31 +1404,159 @@ out geom;
 `);
   const isTerrace = el => el.tags?.leisure === 'outdoor_seating' && el.geometry;
   return {
-    venues: elements.filter(el => !isTerrace(el)).map(el => ({ ...el, lat: el.lat ?? el.center?.lat, lon: el.lon ?? el.center?.lon })),
-    terraces: elements.filter(isTerrace)
+    venues: elements.filter(el => !isTerrace(el))
+      .map(el => ({ ...el, lat: el.lat ?? el.center?.lat, lon: el.lon ?? el.center?.lon }))
+      .filter(({ lat, lon }) => lat >= area.s && lat <= area.n && lon >= area.w && lon <= area.e),
+    terraces: elements.filter(isTerrace),
+    outdatedSince
   };
 }
 
-async function queryOverpass(query, { retryDelays = [0, 2000, 4000] } = {}) {
-  const body = 'data=' + encodeURIComponent(query);
+// Asks the servers in turn: the next one as soon as one fails, or alongside it when there is
+// no answer after a few seconds. The first good answer wins. Busy servers often refuse a request
+// and accept the same one moments later, so it's worth going round again.
+const SLOW_AFTER_MS = 3000;
+const GIVE_UP_AFTER_MS = 12000;     // per request
+const NO_NEW_ROUND_AFTER_MS = 15000;
+const TROUBLE_MS = 5 * 60 * 1000;   // how long a server that failed or was slow goes to the back
+const troubledAt = new Map();       // server -> time
 
-  for (let attempt = 0; attempt < retryDelays.length; attempt++) {
-    if (retryDelays[attempt] > 0) {
-      showStatus(`Retrying… (attempt ${attempt + 1})`, 0);
-      await new Promise(r => setTimeout(r, retryDelays[attempt]));
+async function queryOverpass(query, { retryDelays = [0, 2000, 4000], quiet = false } = {}) {
+  const body = 'data=' + encodeURIComponent(query);
+  const notify = msg => { if (!quiet) showStatus(msg, 0); };
+  const startedAt = Date.now();
+
+  for (const delay of retryDelays) {
+    if (delay > 0) {
+      if (Date.now() - startedAt > NO_NEW_ROUND_AFTER_MS) break;
+      notify('The venue servers are busy, trying again…');
+      await new Promise(r => setTimeout(r, delay));
     }
-    for (const endpoint of OVERPASS_ENDPOINTS) {
-      try {
-        const res = await fetch(endpoint, { method: 'POST', body });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
-        return json.elements;
-      } catch (err) {
-        console.warn(`[overpass] ${endpoint} failed:`, err.message);
-      }
+    try {
+      return await askServers(body, () => notify('This is taking longer than usual, trying another server…'));
+    } catch (err) {
+      console.warn('[overpass]', err.message);
     }
   }
-  throw new Error('All Overpass endpoints failed after retries');
+  throw new Error(navigator.onLine === false
+    ? 'You seem to be offline.'
+    : 'The venue servers are not responding. Please try again in a minute.');
+}
+
+function askServers(body, onSlow) {
+  const trouble = server => {
+    const at = troubledAt.get(server) ?? 0;
+    return Date.now() - at < TROUBLE_MS ? at : 0;
+  };
+  const servers = [...OVERPASS_ENDPOINTS].sort((a, b) => trouble(a) - trouble(b));
+  const requests = []; // AbortControllers
+  let failed = 0, done = false, slowTimer;
+
+  return new Promise((resolve, reject) => {
+    const askNext = () => {
+      clearTimeout(slowTimer);
+      if (requests.length === servers.length) return;
+      const server = servers[requests.length];
+      const request = new AbortController();
+      requests.push(request);
+      const limit = setTimeout(() => request.abort(), GIVE_UP_AFTER_MS);
+      if (requests.length < servers.length) {
+        slowTimer = setTimeout(() => {
+          troubledAt.set(server, Date.now());
+          onSlow();
+          askNext();
+        }, SLOW_AFTER_MS);
+      }
+
+      askServer(server, body, request.signal).then(elements => {
+        if (done) return;
+        done = true;
+        clearTimeout(slowTimer);
+        requests.forEach(r => { if (r !== request) r.abort(); });
+        troubledAt.delete(server);
+        resolve(elements);
+      }, err => {
+        if (done) return;
+        console.warn(`[overpass] ${server} failed:`, err.message);
+        troubledAt.set(server, Date.now());
+        failed++;
+        if (failed === servers.length) reject(new Error('all servers failed'));
+        else askNext();
+      }).finally(() => clearTimeout(limit));
+    };
+    askNext();
+  });
+}
+
+async function askServer(server, body, signal) {
+  const res = await fetch(server, { method: 'POST', body, signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const { elements, remark } = await res.json();
+  // An overloaded server can stop halfway and still report success
+  if (/error/i.test(remark ?? '')) throw new Error(remark);
+  return elements;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Saved map data — kept in the browser, so searching the same area again is instant,
+// and still works when no server answers
+// ─────────────────────────────────────────────────────────────
+const SAVED_DATA = 'map-data-v1'; // raise the number when a query changes
+const SAVED_FRESH_MS = 24 * 60 * 60 * 1000;          // used without asking a server
+const SAVED_MAX_MS = 30 * 24 * 60 * 60 * 1000;       // used only when no server answers
+const SAVED_MAX_ENTRIES = 40;
+const EXTRA_AREA = 0.15; // load a bit more on each side, so small map moves stay covered
+
+// Everything of one kind in an area, possibly with some extra around it.
+// `outdatedSince` is set when it's an older saved copy because no server answered.
+async function loadArea(kind, area, buildQuery, options) {
+  const saved = await findSaved(kind, area);
+  if (saved && Date.now() - saved.savedAt < SAVED_FRESH_MS) return { elements: saved.elements };
+
+  const padLat = (area.n - area.s) * EXTRA_AREA, padLng = (area.e - area.w) * EXTRA_AREA;
+  const wide = { s: area.s - padLat, w: area.w - padLng, n: area.n + padLat, e: area.e + padLng };
+  try {
+    const elements = await queryOverpass(buildQuery(`${wide.s},${wide.w},${wide.n},${wide.e}`), options);
+    saveArea(kind, wide, elements); // no need to wait for it
+    return { elements };
+  } catch (err) {
+    if (saved) return { elements: saved.elements, outdatedSince: saved.savedAt };
+    throw err;
+  }
+}
+
+// The newest saved copy that covers the whole area, or null. Browsers can block this storage;
+// the search then simply works without it.
+async function findSaved(kind, area) {
+  try {
+    const store = await caches.open(SAVED_DATA);
+    const [best] = (await store.keys())
+      .map(request => ({ request, ...savedInfo(request) }))
+      .filter(x => x.kind === kind && Date.now() - x.savedAt < SAVED_MAX_MS &&
+        x.s <= area.s && x.w <= area.w && x.n >= area.n && x.e >= area.e)
+      .sort((a, b) => b.savedAt - a.savedAt);
+    if (!best) return null;
+    return { savedAt: best.savedAt, elements: await (await store.match(best.request)).json() };
+  } catch {
+    return null;
+  }
+}
+
+async function saveArea(kind, { s, w, n, e }, elements) {
+  try {
+    const store = await caches.open(SAVED_DATA);
+    const info = new URLSearchParams({ kind, s, w, n, e, savedAt: Date.now() });
+    await store.put(`/saved-map-data?${info}`, new Response(JSON.stringify(elements)));
+    const oldestFirst = (await store.keys()).sort((a, b) => savedInfo(a).savedAt - savedInfo(b).savedAt);
+    for (const request of oldestFirst.slice(0, -SAVED_MAX_ENTRIES)) await store.delete(request);
+  } catch (err) {
+    console.warn('[saved]', err.message);
+  }
+}
+
+function savedInfo(request) {
+  const { kind, ...numbers } = Object.fromEntries(new URL(request.url).searchParams);
+  return { kind, ...Object.fromEntries(Object.entries(numbers).map(([key, value]) => [key, Number(value)])) };
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1777,11 +1917,12 @@ async function loadTrees({ s, w, n, e }) {
   const list = cafes;
   const padLat = TREE_REACH_M / 111320, padLng = padLat / Math.cos(s * Math.PI / 180);
   try {
-    const elements = await queryOverpass(`
-[out:json][timeout:60][maxsize:33554432];
-node["natural"="tree"](${s - padLat},${w - padLng},${n + padLat},${e + padLng});
+    const around = { s: s - padLat, w: w - padLng, n: n + padLat, e: e + padLng };
+    const { elements } = await loadArea('trees', around, bbox => `
+[out:json][timeout:15][maxsize:33554432];
+node["natural"="tree"](${bbox});
 out body;
-`, { retryDelays: [0] });
+`, { retryDelays: [0], quiet: true });
     if (list !== cafes) return; // a newer search took over
     const trees = elements.map(({ lat, lon, tags = {} }) => ({
       pos: [lon, lat],
@@ -2221,13 +2362,12 @@ $('search-btn').addEventListener('click', async () => {
   showStatus('Fetching venues from OpenStreetMap…', 0);
 
   try {
+    const forCity = city;
+    await mapSettled();
     // Read buildings right away, in case the map moves while venues are loading
     const area = getSearchBbox();
-    const forCity = city;
-    const [{ venues, terraces }, buildings] = await Promise.all([
-      fetchCafes(area),
-      map.areTilesLoaded() ? collectBuildings(area) : map.once('idle').then(() => collectBuildings(area))
-    ]);
+    const buildings = collectBuildings(area);
+    const { venues, terraces, outdatedSince } = await fetchCafes(area);
 
     if (forCity !== city) return;
 
@@ -2240,12 +2380,17 @@ $('search-btn').addEventListener('click', async () => {
     venueBuildings = buildings;
     renderCafes(venues, terraces);
     updateAllShadeStatus();
-    showStatus(`Found ${venues.length} venues.`);
+    if (outdatedSince) {
+      const day = new Date(outdatedSince).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      showStatus(`The venue servers are not responding, so this is your saved copy from ${day}.`, 6000);
+    } else {
+      showStatus(`Found ${venues.length} venues.`);
+    }
     updateDayInfo();
     loadTrees(area);
   } catch (err) {
     console.error(err);
-    showStatus('Error fetching venues: ' + err.message);
+    showStatus(err.message, 6000);
   } finally {
     btn.disabled = false;
     updateSearchBtn();
