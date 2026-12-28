@@ -10,7 +10,7 @@ day, and the map draws the actual building shadows for that moment — then
 lists nearby venues with a ☀ *in sun* or ☁ *in shade* badge, so you know
 where to sit before you go.
 
-Currently covers **Berlin** and **Paris**.
+Currently covers **Berlin**, **Paris** and **Warsaw**.
 
 ## Features
 
@@ -31,6 +31,12 @@ no backend, no API keys.
 - **Building shadows** — building data from [OpenStreetMap](https://www.openstreetmap.org)
   via the [Overpass API](https://overpass-api.de), projected onto a canvas
   overlay using the sun's azimuth/elevation
+- **Trees** — heights from official data: the city tree registers of
+  [Berlin](https://gdi.berlin.de/geonetwork/srv/api/records/de7c3a7f-c084-38d5-9444-1e6629c92c11) and
+  [Paris](https://www.data.gouv.fr/datasets/les-arbres-paris), loaded live, and Poland's
+  [3D tree models](https://www.geoportal.gov.pl/pl/dane/inne-dane/modele-3d-drzew/) for Warsaw,
+  converted into small files in `trees/warsaw/` by `tools/warsaw_trees.py`.
+  OpenStreetMap is the backup
 - **Cloud cover** — [Open-Meteo](https://open-meteo.com/)
 - **Maps** — [MapLibre GL JS](https://maplibre.org/) with
   [OpenFreeMap](https://openfreemap.org/) vector tiles
@@ -42,4 +48,5 @@ Deployed on [Netlify](https://www.netlify.com/) (see `netlify.toml`).
 ## Data credits
 
 Venue and building data © [OpenStreetMap](https://www.openstreetmap.org/copyright)
-contributors. Weather data by Open-Meteo. Tiles by OpenFreeMap.
+contributors. Tree data: Geoportal Berlin; Ville de Paris (ODbL); Główny Urząd
+Geodezji i Kartografii (CC BY 4.0, reduced to position and height). Weather data by Open-Meteo. Tiles by OpenFreeMap.

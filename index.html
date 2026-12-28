@@ -182,9 +182,67 @@
     input[type="date"]:focus,
     input[type="number"]:focus { border-bottom-color: var(--amber); }
 
-    #date-input { color-scheme: dark; cursor: pointer; } /* light calendar icon, dark calendar */
-    #date-input:hover { border-bottom-color: var(--amber); }
-    #date-input::-webkit-calendar-picker-indicator { cursor: pointer; }
+    /* Phones use their own date picker (the input), larger screens the calendar below */
+    #date-input { display: none; color-scheme: dark; }
+    #date-group { position: relative; }
+    #date-btn {
+      background: none;
+      border: none;
+      border-bottom: 1px solid var(--ink-faint);
+      color: var(--paper);
+      font: inherit;
+      font-size: 12px;
+      padding: 2px 4px;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    #date-btn::after { content: "▾"; margin-left: 6px; color: var(--amber); font-size: 10px; }
+    #date-btn:hover, #date-btn[aria-expanded="true"] { border-bottom-color: var(--amber); }
+
+    #calendar {
+      display: none;
+      position: absolute;
+      top: calc(100% + 8px);
+      left: 0;
+      width: 272px;
+      padding: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 40px rgba(0,0,0,.6);
+      z-index: 100;
+    }
+    #calendar.open { display: block; }
+    #calendar button {
+      background: none;
+      border: 1px solid transparent;
+      border-radius: 2px;
+      color: var(--paper);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    #calendar button:hover { background: rgba(255,255,255,0.07); }
+    #calendar button:focus-visible, #date-btn:focus-visible { outline: 1px solid var(--amber); outline-offset: 1px; }
+    .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .cal-title { font-family: "Cormorant Garamond", Georgia, serif; font-size: 18px; font-style: italic; }
+    #calendar .cal-step { width: 32px; height: 32px; color: var(--amber); font-size: 18px; line-height: 1; }
+    .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+    .cal-weekday { font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: #8d7f6e; padding: 4px 0; }
+    #calendar .cal-day { height: 32px; }
+    #calendar .cal-day.other-month { color: #7a6c5c; }
+    #calendar .cal-day.today { border-color: var(--amber-dim); }
+    #calendar .cal-day.selected { background: var(--amber); color: var(--ink); font-weight: 500; }
+    #calendar .cal-today {
+      display: block;
+      width: 100%;
+      margin-top: 8px;
+      padding: 7px 0;
+      border-color: var(--border);
+      color: var(--amber);
+      font-size: 10px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
 
     input[type="range"] {
       -webkit-appearance: none;
@@ -654,7 +712,8 @@
       }
       #sheet-controls .ctrl-group { display: contents; }
       #sheet-controls label { display: none; }
-      #date-input { height: 44px; padding: 0; font-size: 16px; border-bottom: none; }
+      #date-btn, #calendar.open { display: none; }
+      #date-input { display: block; height: 44px; padding: 0; font-size: 16px; border-bottom: none; }
       #cloud-display { font-size: 13px; text-align: right; overflow: hidden; text-overflow: ellipsis; }
       #time-display { order: 1; font-size: 22px; min-width: 58px; text-align: right; }
 
@@ -799,9 +858,11 @@
     <div id="place-results"></div>
   </div>
 
-  <div class="ctrl-group">
+  <div class="ctrl-group" id="date-group">
     <label>Date</label>
     <input type="date" id="date-input" aria-label="Date" required />
+    <button id="date-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="calendar"></button>
+    <div id="calendar" role="dialog" aria-label="Choose a date"></div>
   </div>
 
   <div class="ctrl-group">
@@ -856,7 +917,7 @@
 // Config
 // ─────────────────────────────────────────────────────────────
 // start: where the map opens. bounds: how far it can move. address: for public holidays in opening hours.
-// loadTrees: reads the city's tree register.
+// loadTrees: reads the city's official tree data.
 const CITIES = {
   berlin: {
     name: 'Berlin',
@@ -875,6 +936,15 @@ const CITIES = {
     timeZone: 'Europe/Paris',
     address: { country_code: 'fr', state: 'Île-de-France' },
     loadTrees: parisTrees
+  },
+  warsaw: {
+    name: 'Warsaw',
+    start: [21.0178, 52.2199], // Plac Zbawiciela, Śródmieście
+    bounds: [[20.8500, 52.0950], [21.2750, 52.3700]],
+    center: [21.0122, 52.2297],
+    timeZone: 'Europe/Warsaw',
+    address: { country_code: 'pl', state: 'województwo mazowieckie' },
+    loadTrees: warsawTrees
   }
 };
 
@@ -964,6 +1034,7 @@ function getSelectedDate() { return fromCityTime(selectedDay(), selectedMins());
 // ─────────────────────────────────────────────────────────────
 const now = toCityTime(new Date());
 $('date-input').value = now.day;
+updateDateButton();
 $('time-slider').value = now.mins;
 $('time-display').textContent = minutesToHHMM(now.mins);
 
@@ -1046,7 +1117,7 @@ map.on('load', () => {
     type: 'geojson',
     data: treeShapes([]),
     tolerance: 0,
-    attribution: 'Trees: Geoportal Berlin, Ville de Paris (ODbL)'
+    attribution: 'Trees: Geoportal Berlin, Ville de Paris (ODbL), GUGiK (CC BY 4.0)'
   });
   const lastBuildingIndex = layers.findLastIndex(l => l.id.toLowerCase().includes('building'));
   map.addLayer({
@@ -1964,7 +2035,7 @@ function hoursText(cafe) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Trees — from the city's own register, with OpenStreetMap as the backup
+// Trees — from the city's official data, with OpenStreetMap as the backup
 // ─────────────────────────────────────────────────────────────
 // A tree is { pos: [lng, lat], height, radius (of the crown), evergreen }, in meters.
 const TREE_REACH_M = 100; // how far around an area trees are loaded
@@ -2013,6 +2084,28 @@ async function parisTrees({ s, w, n, e }) {
   }));
 }
 
+// Every tree over 4 m, found by laser scans from the air. The files in trees/warsaw/ are made
+// by tools/warsaw_trees.py, which also describes their format.
+const WARSAW_CELL_LAT = 0.01, WARSAW_CELL_LNG = 0.015;
+async function warsawTrees({ s, w, n, e }) {
+  const cells = [];
+  for (let row = Math.floor(s / WARSAW_CELL_LAT); row <= Math.floor(n / WARSAW_CELL_LAT); row++) {
+    for (let col = Math.floor(w / WARSAW_CELL_LNG); col <= Math.floor(e / WARSAW_CELL_LNG); col++) cells.push([row, col]);
+  }
+  const lists = await Promise.all(cells.map(async ([row, col]) => {
+    const res = await fetch(`trees/warsaw/${row}_${col}.bin`, { signal: AbortSignal.timeout(TREE_GIVE_UP_AFTER_MS) });
+    if (res.status === 404) return []; // no trees there, or outside the city
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return Array.from(new Uint32Array(await res.arrayBuffer()), tree => {
+      const lng = (col + ((tree & 4095) + 0.5) / 4096) * WARSAW_CELL_LNG;
+      const lat = (row + ((tree >>> 12 & 4095) + 0.5) / 4096) * WARSAW_CELL_LAT;
+      const height = (tree >>> 24) / 5;
+      return makeTree(lng, lat, { height, crown: 0.53 * height, evergreen: false }); // crown as in the source
+    });
+  }));
+  return lists.flat().filter(({ pos: [x, y] }) => x >= w && x <= e && y >= s && y <= n);
+}
+
 async function openStreetMapTrees({ s, w, n, e }) {
   const elements = await queryOverpass(`
 [out:json][timeout:15][maxsize:33554432];
@@ -2042,7 +2135,7 @@ function getTrees({ s, w, n, e }) {
     return trees;
   })
     .catch(err => {
-      console.warn('[trees] city register failed:', err.message);
+      console.warn('[trees] official data failed:', err.message);
       return loadArea('osm-trees', area, openStreetMapTrees);
     })
     .then(result => {
@@ -2455,7 +2548,8 @@ function updateSidebarHeader() {
 // The elements are moved rather than duplicated, so their listeners and values stay.
 function placeControls() {
   const phone = phoneLayout.matches;
-  const dateGroup = $('date-input').parentElement;
+  closeCalendar();
+  const dateGroup = $('date-group');
   const timeGroup = $('time-slider').parentElement;
   if (phone) {
     $('sheet-controls').append(dateGroup, timeGroup);
@@ -2699,7 +2793,111 @@ $('time-slider').addEventListener('input', () => {
   });
 });
 
-// Open the calendar from anywhere on the field, not just its small icon
+// ─────────────────────────────────────────────────────────────
+// Calendar (larger screens). The date itself lives in the date input; days are 'YYYY-MM-DD'
+// ─────────────────────────────────────────────────────────────
+const CALENDAR_WIDTH = 272; // same as in the CSS
+let calendarDay = null; // the day the keyboard is on; its month is shown
+
+function dayDate(day) { return new Date(`${day}T00:00Z`); }
+function dayText(day, options) { return dayDate(day).toLocaleDateString('en-US', { timeZone: 'UTC', ...options }); }
+function addDays(day, count) { return new Date(+dayDate(day) + count * 86400000).toISOString().slice(0, 10); }
+// The same day in another month, or that month's last day if it's shorter
+function addMonths(day, count) {
+  const [year, month, date] = day.split('-').map(Number);
+  const lastDate = new Date(Date.UTC(year, month + count, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month - 1 + count, Math.min(date, lastDate))).toISOString().slice(0, 10);
+}
+function weekday(day) { return (dayDate(day).getUTCDay() + 6) % 7; } // 0 is Monday
+
+function updateDateButton() {
+  const text = dayText(selectedDay(), { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  $('date-btn').textContent = text;
+  $('date-btn').setAttribute('aria-label', `Date: ${text}`);
+}
+
+function showCalendar(day, { focusDay = true } = {}) {
+  calendarDay = day;
+  const today = toCityTime(new Date()).day, first = `${day.slice(0, 7)}-01`;
+  const start = addDays(first, -weekday(first));
+  const cells = Array.from({ length: 42 }, (_, i) => { // always six weeks, so the size stays the same
+    const d = addDays(start, i);
+    const classes = ['cal-day', d.slice(0, 7) !== day.slice(0, 7) && 'other-month', d === today && 'today',
+      d === selectedDay() && 'selected'].filter(Boolean).join(' ');
+    return `<button type="button" class="${classes}" data-day="${d}" tabindex="${d === day ? 0 : -1}"
+      aria-label="${dayText(d, { dateStyle: 'full' })}" aria-pressed="${d === selectedDay()}"
+      ${d === today ? 'aria-current="date"' : ''}>${Number(d.slice(8))}</button>`;
+  });
+  $('calendar').innerHTML = `
+    <div class="cal-head">
+      <button type="button" class="cal-step" data-step="-1" aria-label="Previous month">‹</button>
+      <span class="cal-title" aria-live="polite">${dayText(day, { month: 'long', year: 'numeric' })}</span>
+      <button type="button" class="cal-step" data-step="1" aria-label="Next month">›</button>
+    </div>
+    <div class="cal-grid">
+      ${['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map(d => `<span class="cal-weekday" aria-hidden="true">${d}</span>`).join('')}
+      ${cells.join('')}
+    </div>
+    <button type="button" class="cal-today" data-day="${today}">Today</button>`;
+  // In narrow windows, move it left just enough to fit
+  const groupLeft = $('date-group').getBoundingClientRect().left;
+  $('calendar').style.left = `${Math.min(0, document.documentElement.clientWidth - 12 - CALENDAR_WIDTH - groupLeft)}px`;
+  $('calendar').classList.add('open');
+  $('date-btn').setAttribute('aria-expanded', 'true');
+  if (focusDay) $('calendar').querySelector(`.cal-day[data-day="${day}"]`).focus();
+}
+
+function closeCalendar() {
+  $('calendar').classList.remove('open');
+  $('date-btn').setAttribute('aria-expanded', 'false');
+}
+function calendarIsOpen() { return $('calendar').classList.contains('open'); }
+
+$('date-btn').addEventListener('click', () => calendarIsOpen() ? closeCalendar() : showCalendar(selectedDay()));
+
+$('calendar').addEventListener('click', e => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  if (button.dataset.step) {
+    showCalendar(addMonths(calendarDay, Number(button.dataset.step)), { focusDay: false });
+    $('calendar').querySelector(`[data-step="${button.dataset.step}"]`).focus();
+    return;
+  }
+  const changed = button.dataset.day !== selectedDay();
+  $('date-input').value = button.dataset.day;
+  closeCalendar();
+  $('date-btn').focus();
+  if (changed) $('date-input').dispatchEvent(new Event('change'));
+});
+
+$('date-group').addEventListener('keydown', e => {
+  if (!calendarIsOpen()) return;
+  if (e.key === 'Escape') {
+    closeCalendar();
+    $('date-btn').focus();
+    return;
+  }
+  if (!e.target.classList.contains('cal-day')) return;
+  const move = {
+    ArrowLeft: d => addDays(d, -1), ArrowRight: d => addDays(d, 1),
+    ArrowUp: d => addDays(d, -7), ArrowDown: d => addDays(d, 7),
+    Home: d => addDays(d, -weekday(d)), End: d => addDays(d, 6 - weekday(d)),
+    PageUp: d => addMonths(d, -1), PageDown: d => addMonths(d, 1)
+  }[e.key];
+  if (!move) return;
+  e.preventDefault();
+  showCalendar(move(calendarDay));
+});
+
+// Close when clicking or tabbing somewhere else
+document.addEventListener('pointerdown', e => {
+  if (!$('date-group').contains(e.target)) closeCalendar();
+}, true);
+$('date-group').addEventListener('focusout', e => {
+  if (e.relatedTarget && !$('date-group').contains(e.relatedTarget)) closeCalendar();
+});
+
+// Phones: open the device's date picker from anywhere on the field, not just its small icon
 $('date-input').addEventListener('click', () => {
   try {
     $('date-input').showPicker();
@@ -2707,6 +2905,7 @@ $('date-input').addEventListener('click', () => {
 });
 
 $('date-input').addEventListener('change', () => {
+  updateDateButton();
   updateSunInfo();
   updateTreeColors();
   computeShadows();
