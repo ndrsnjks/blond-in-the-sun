@@ -25,6 +25,7 @@
       --ink-faint: #3a3028;
       --paper:     #f2ead8;
       --amber:     #d4880a;
+      --dappled: #b39058; /* between sun and shade */
       --amber-dim: #8a5a06;
       --bg:        #141210;
       --bg-panel:  rgba(18, 15, 11, 0.91);
@@ -428,6 +429,8 @@
     #cafe-list::-webkit-scrollbar { width: 2px; }
     #cafe-list::-webkit-scrollbar-thumb { background: var(--ink-faint); }
 
+    .count { white-space: nowrap; }
+
     .cafe-card {
       padding: 10px 16px;
       cursor: pointer;
@@ -436,6 +439,7 @@
     }
     .cafe-card:hover { background: rgba(255,255,255,0.04); }
     .cafe-card.sunny  { border-left-color: var(--amber); }
+    .cafe-card.dappled { border-left-color: var(--dappled); }
     .cafe-card.shady  { border-left-color: #7a7060; }
     .cafe-card.hidden { display: none; }
     .cafe-card.selected { background: rgba(255,255,255,0.06) !important; }
@@ -464,6 +468,7 @@
       color: var(--ink-mid);
     }
     .badge-sun   { color: var(--amber); }
+    .badge-dappled { color: var(--dappled); }
     .badge-shade { color: #7a7060; }
     .cafe-extra {
       font-size: 10px;
@@ -522,6 +527,7 @@
     }
     .cafe-marker:hover { transform: scale(1.15); }
     .cafe-marker.sunny   { background: rgba(212,136,10,0.85); border-color: var(--amber); }
+    .cafe-marker.dappled { background: linear-gradient(135deg, rgba(212,136,10,0.9) 50%, rgba(80,72,60,0.9) 50%); border-color: var(--dappled); }
     .cafe-marker.shady   { background: rgba(80,72,60,0.85);   border-color: #7a7060; }
     .cafe-marker.unknown { background: rgba(40,35,28,0.85); }
     .cafe-marker.selected {
@@ -741,6 +747,8 @@
       .venue-name { font-size: 17px; font-weight: 500; }
       .venue-sun { font-size: 15px; margin-bottom: 4px; color: var(--ink-mid); }
       .venue-sun.sunny { color: var(--amber); }
+      .venue-sun.dappled { color: var(--dappled); }
+      .count-label { display: none; }
       .venue-lines { font-size: 13px; line-height: 1.6; color: var(--paper); opacity: 0.75; }
       .venue-lines::first-letter { text-transform: uppercase; }
       #venue-close {
@@ -844,6 +852,7 @@
 // Config
 // ─────────────────────────────────────────────────────────────
 // start: where the map opens. bounds: how far it can move. address: for public holidays in opening hours.
+// loadTrees: reads the city's tree register.
 const CITIES = {
   berlin: {
     name: 'Berlin',
@@ -851,7 +860,8 @@ const CITIES = {
     bounds: [[13.0883, 52.3382], [13.7611, 52.6755]],
     center: [13.405, 52.52],
     timeZone: 'Europe/Berlin',
-    address: { country_code: 'de', state: 'Berlin' }
+    address: { country_code: 'de', state: 'Berlin' },
+    loadTrees: berlinTrees
   },
   paris: {
     name: 'Paris',
@@ -859,7 +869,8 @@ const CITIES = {
     bounds: [[2.1500, 48.7700], [2.5400, 48.9500]],
     center: [2.3522, 48.8566],
     timeZone: 'Europe/Paris',
-    address: { country_code: 'fr', state: 'Île-de-France' }
+    address: { country_code: 'fr', state: 'Île-de-France' },
+    loadTrees: parisTrees
   }
 };
 
@@ -1026,13 +1037,35 @@ map.on('load', () => {
     }
   }, firstBuildingLayer);
 
+  // Trees stand among the buildings, below the labels
+  map.addSource('trees', {
+    type: 'geojson',
+    data: treeShapes([]),
+    tolerance: 0,
+    attribution: 'Trees: Geoportal Berlin, Ville de Paris (ODbL)'
+  });
+  const lastBuildingIndex = layers.findLastIndex(l => l.id.toLowerCase().includes('building'));
+  map.addLayer({
+    id: 'trees',
+    type: 'fill-extrusion',
+    source: 'trees',
+    paint: {
+      'fill-extrusion-base': ['get', 'from'],
+      'fill-extrusion-height': ['get', 'to']
+    }
+  }, layers[lastBuildingIndex + 1]?.id);
+
   console.log('[shadows] layer added, firstBuildingLayer:', firstBuildingLayer);
   shadowLayerReady = true;
   updateSunInfo();
   updateSearchBtn();
 
   // Wait for first full tile render before querying features
-  map.once('idle', updateShadows);
+  updateTreeColors();
+  map.once('idle', () => {
+    updateShadows();
+    updateTrees();
+  });
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -1205,6 +1238,7 @@ function computeShadows() {
     console.log('[shadows] sun alt:', (sun.altitude*180/Math.PI).toFixed(1)+'°', 'az:', (sun.azimuth*180/Math.PI).toFixed(1)+'°', 'shadowLen:', len.toFixed(2));
     ctx.fillStyle = '#1a1510';
     for (const b of cachedBuildings) drawBuildingShadow(ctx, b, b.height * offset.dx, b.height * offset.dy);
+    drawTreeShadows(ctx, offset);
     if (cloudCover > 0) blurShadows(ctx);
   }
 
@@ -1392,7 +1426,9 @@ function updateSearchBtn() {
 
 // Venues with any kind of outdoor seating, plus terraces mapped as their own shape
 async function fetchCafes(area) {
-  const { elements, outdatedSince } = await loadArea('venues', area, bbox => `
+  const { elements, outdatedSince } = await loadArea('venues', area, wide => {
+    const bbox = `${wide.s},${wide.w},${wide.n},${wide.e}`;
+    return queryOverpass(`
 [out:json][timeout:15][maxsize:33554432];
 (
   nwr["amenity"~"^(cafe|restaurant|bar|pub|ice_cream)$"]["outdoor_seating"]["outdoor_seating"!="no"](${bbox});
@@ -1402,6 +1438,7 @@ out center;
 way["leisure"="outdoor_seating"](${bbox});
 out geom;
 `);
+  });
   const isTerrace = el => el.tags?.leisure === 'outdoor_seating' && el.geometry;
   return {
     venues: elements.filter(el => !isTerrace(el))
@@ -1509,20 +1546,24 @@ const EXTRA_AREA = 0.15; // load a bit more on each side, so small map moves sta
 
 // Everything of one kind in an area, possibly with some extra around it.
 // `outdatedSince` is set when it's an older saved copy because no server answered.
-async function loadArea(kind, area, buildQuery, options) {
+async function loadArea(kind, area, load) {
   const saved = await findSaved(kind, area);
-  if (saved && Date.now() - saved.savedAt < SAVED_FRESH_MS) return { elements: saved.elements };
+  if (saved && Date.now() - saved.savedAt < SAVED_FRESH_MS) return { elements: saved.elements, area: saved.area };
 
   const padLat = (area.n - area.s) * EXTRA_AREA, padLng = (area.e - area.w) * EXTRA_AREA;
   const wide = { s: area.s - padLat, w: area.w - padLng, n: area.n + padLat, e: area.e + padLng };
   try {
-    const elements = await queryOverpass(buildQuery(`${wide.s},${wide.w},${wide.n},${wide.e}`), options);
+    const elements = await load(wide);
     saveArea(kind, wide, elements); // no need to wait for it
-    return { elements };
+    return { elements, area: wide };
   } catch (err) {
-    if (saved) return { elements: saved.elements, outdatedSince: saved.savedAt };
+    if (saved) return { elements: saved.elements, area: saved.area, outdatedSince: saved.savedAt };
     throw err;
   }
+}
+
+function covers(a, b) {
+  return a.s <= b.s && a.w <= b.w && a.n >= b.n && a.e >= b.e;
 }
 
 // The newest saved copy that covers the whole area, or null. Browsers can block this storage;
@@ -1533,10 +1574,11 @@ async function findSaved(kind, area) {
     const [best] = (await store.keys())
       .map(request => ({ request, ...savedInfo(request) }))
       .filter(x => x.kind === kind && Date.now() - x.savedAt < SAVED_MAX_MS &&
-        x.s <= area.s && x.w <= area.w && x.n >= area.n && x.e >= area.e)
+        covers(x, area))
       .sort((a, b) => b.savedAt - a.savedAt);
     if (!best) return null;
-    return { savedAt: best.savedAt, elements: await (await store.match(best.request)).json() };
+    const { s, w, n, e, savedAt } = best;
+    return { area: { s, w, n, e }, savedAt, elements: await (await store.match(best.request)).json() };
   } catch {
     return null;
   }
@@ -1637,13 +1679,20 @@ function pointsAround([lng, lat], radiusM, count) {
   });
 }
 
+// 'sunny' if any terrace point has a clear line to the sun, 'dappled' if only trees are in
+// the way, 'shady' if buildings block it everywhere
 function checkShadeForCafe(cafe, offset) {
   if (!shadowLayerReady) return 'unknown';
   if (!offset) return 'shady'; // nighttime
   if (cafe.terracePoints.length === 0) return 'unknown'; // no outdoor spot nearby
 
-  // Sunny if ANY terrace point has a clear line to the sun
-  return cafe.terracePoints.some(pt => !isShaded(pt, offset, cafe.nearby)) ? 'sunny' : 'shady';
+  let shade = 'shady';
+  for (const pt of cafe.terracePoints) {
+    if (isShaded(pt, offset, cafe.nearby)) continue;
+    if (!isUnderTrees(pt, offset, cafe.trees)) return 'sunny';
+    shade = 'dappled';
+  }
+  return shade;
 }
 
 // Buildings tall and close enough to ever shade these points
@@ -1716,7 +1765,6 @@ function updateAllShadeStatus() {
   const offset = cafes.length > 0 ? shadowOffset(getSelectedDate(), cafes[0].lat, cafes[0].lng) : null;
   cafes.forEach(cafe => {
     cafe.shade = checkShadeForCafe(cafe, offset);
-    cafe.treeShade = cafe.shade === 'sunny' && mayBeUnderTrees(cafe, offset);
     updateCafeVisuals(cafe);
   });
   sortCards();
@@ -1725,15 +1773,15 @@ function updateAllShadeStatus() {
 
 function updateCafeVisuals(cafe) {
   // Marker
-  cafe.markerEl.classList.remove('sunny', 'shady', 'unknown');
+  cafe.markerEl.classList.remove('sunny', 'dappled', 'shady', 'unknown');
   cafe.markerEl.classList.add(cafe.shade);
 
   // Card
   const badge = cafe.card.querySelector('.cafe-badge');
-  badge.className = 'cafe-badge ' + ({ sunny: 'badge-sun', shady: 'badge-shade' }[cafe.shade] || 'badge-unknown');
+  badge.className = 'cafe-badge ' + ({ sunny: 'badge-sun', dappled: 'badge-dappled', shady: 'badge-shade' }[cafe.shade] || 'badge-unknown');
   badge.textContent = sunText(cafe);
   cafe.card.querySelector('.cafe-extra').textContent = [hoursText(cafe), ...cautionTexts(cafe)].join(' · ');
-  cafe.card.classList.remove('sunny', 'shady', 'unknown');
+  cafe.card.classList.remove('sunny', 'dappled', 'shady', 'unknown');
   cafe.card.classList.add(cafe.shade);
 
   if (cafe.popup.isOpen()) cafe.popup.setHTML(popupHtml(cafe));
@@ -1741,27 +1789,28 @@ function updateCafeVisuals(cafe) {
 }
 
 function cautionTexts(cafe) {
-  if (cafe.shade !== 'sunny') return [];
+  if (cafe.shade !== 'sunny' && cafe.shade !== 'dappled') return [];
   return [
     cafe.covered && 'Terrace may be covered',
-    cafe.treeShade && '🌳 May be shaded by trees'
+    cafe.shade === 'dappled' && '🌳 Likely under trees'
   ].filter(Boolean);
 }
 
 // ─────────────────────────────────────────────────────────────
-// Sunny until — when each venue has sun during the selected day
+// Sunny until — when each venue has full or dappled sun during the selected day
 // ─────────────────────────────────────────────────────────────
 const SUN_STEP_MIN = 5;
 let dayRun = 0;
 
 // Recompute everything that depends on the day, not the time: sun times and opening
-// hours. Works in short slices so the page stays responsive.
-async function updateDayInfo() {
+// hours. Works in short slices so the page stays responsive. With keepOld, the previous
+// results stay on screen until the new ones are ready.
+async function updateDayInfo({ keepOld = false } = {}) {
   const run = ++dayRun;
   const day = selectedDay();
   const list = cafes;
   if (list.length === 0) return;
-  list.forEach(cafe => { cafe.sunRanges = null; cafe.openIntervals = null; });
+  if (!keepOld) list.forEach(cafe => { cafe.lightRanges = null; cafe.openIntervals = null; });
 
   const offsetAt = mins => shadowOffset(fromCityTime(day, mins), list[0].lat, list[0].lng);
   const steps = [];
@@ -1772,7 +1821,7 @@ async function updateDayInfo() {
 
   let sliceStart = performance.now();
   for (const cafe of list) {
-    cafe.sunRanges = findSunRanges(cafe, steps, offsetAt);
+    cafe.lightRanges = findLightRanges(cafe, steps, offsetAt);
     if (performance.now() - sliceStart > 12) {
       await new Promise(r => setTimeout(r));
       if (run !== dayRun) return; // a newer day or search took over
@@ -1787,59 +1836,63 @@ async function updateDayInfo() {
   updateAllShadeStatus();
 }
 
-// Returns [{ from, to }] in minutes of the day; to is null when it's sunny until sunset
-function findSunRanges(cafe, steps, offsetAt) {
-  const isSunny = offset => checkShadeForCafe(cafe, offset) === 'sunny';
-  // First minute after `from` that has the state `sunny`
-  const changeAfter = (from, sunny) => {
-    for (let m = from + 1; m < from + SUN_STEP_MIN; m++) if (isSunny(offsetAt(m)) === sunny) return m;
-    return from + SUN_STEP_MIN;
+// Returns [{ shade, from, to }] for the times with full ('sunny') or 'dappled' sun, in
+// minutes of the day; to is null when it lasts until sunset
+function findLightRanges(cafe, steps, offsetAt) {
+  // First minute after `from` with this state
+  const startOf = (shade, from) => {
+    let m = from + 1;
+    while (m < from + SUN_STEP_MIN && checkShadeForCafe(cafe, offsetAt(m)) !== shade) m++;
+    return m;
   };
   const ranges = [];
-  let open = null;
+  let current = null;
   for (const { mins, offset } of steps) {
-    const sunny = isSunny(offset);
-    if (sunny && !open) {
-      open = { from: changeAfter(mins - SUN_STEP_MIN, true), to: null };
-      ranges.push(open);
-    } else if (!sunny && open) {
-      open.to = changeAfter(mins - SUN_STEP_MIN, false);
-      open = null;
-    }
+    const shade = checkShadeForCafe(cafe, offset);
+    if (shade === (current?.shade ?? 'shady')) continue;
+    const from = startOf(shade, mins - SUN_STEP_MIN);
+    if (current) current.to = from;
+    current = shade === 'sunny' || shade === 'dappled' ? { shade, from, to: null } : null;
+    if (current) ranges.push(current);
   }
   return ranges;
 }
 
-function currentSun(cafe) {
+// The period the venue is in now, if it matches the status shown
+function currentLight(cafe) {
   const mins = selectedMins();
-  return cafe.sunRanges?.find(r => mins >= r.from && (r.to === null || mins < r.to));
+  return cafe.lightRanges?.find(r => r.shade === cafe.shade && mins >= r.from && (r.to === null || mins < r.to));
 }
-function nextSun(cafe) {
-  return cafe.sunRanges?.find(r => r.from > selectedMins());
+// The next full sun, otherwise the next dappled sun
+function nextLight(cafe) {
+  const later = cafe.lightRanges?.filter(r => r.from > selectedMins()) ?? [];
+  return later.find(r => r.shade === 'sunny') ?? later[0];
 }
 
 function sunText(cafe) {
   if (cafe.shade === 'unknown') return '? Unknown';
-  if (cafe.shade === 'sunny') {
-    const sun = currentSun(cafe);
-    if (!sun) return '☀ In sun';
-    return sun.to === null ? '☀ Sunny until sunset' : `☀ Sunny until ${minutesToHHMM(sun.to)}`;
+  const time = mins => mins === null ? 'sunset' : minutesToHHMM(mins);
+  const now = currentLight(cafe), next = nextLight(cafe);
+  if (cafe.shade === 'sunny') return now ? `☀ Sunny until ${time(now.to)}` : '☀ In sun';
+  if (cafe.shade === 'dappled') {
+    if (next?.shade === 'sunny') return `◐ Dappled · full sun ${time(next.from)}–${time(next.to)}`;
+    return now ? `◐ Dappled until ${time(now.to)}` : '◐ Dappled';
   }
-  if (!cafe.sunRanges) return '☁ In shade';
-  const next = nextSun(cafe);
+  if (!cafe.lightRanges) return '☁ In shade';
   if (!next) return '☁ No more sun today';
-  return `☁ Shade · sun ${minutesToHHMM(next.from)}–${next.to === null ? 'sunset' : minutesToHHMM(next.to)}`;
+  return `☁ Shade · ${next.shade === 'sunny' ? 'sun' : 'dappled'} ${time(next.from)}–${time(next.to)}`;
 }
 
-// Longest remaining sun first, then whichever gets sun soonest
+// Full sun first, then dappled, each with the longest remaining first, then whichever
+// gets sun soonest
 function sortCards() {
   const rank = cafe => {
-    if (cafe.shade === 'sunny') {
-      const sun = currentSun(cafe);
-      return [0, sun ? selectedMins() - (sun.to ?? 1440) : 0];
+    if (cafe.shade === 'sunny' || cafe.shade === 'dappled') {
+      const now = currentLight(cafe);
+      return [cafe.shade === 'sunny' ? 0 : 1, now ? selectedMins() - (now.to ?? 1440) : 0];
     }
-    const next = cafe.shade === 'shady' && nextSun(cafe);
-    return next ? [1, next.from] : [cafe.shade === 'shady' ? 2 : 3, 0];
+    const next = cafe.shade === 'shady' && nextLight(cafe);
+    return next ? [2, next.from] : [cafe.shade === 'shady' ? 3 : 4, 0];
   };
   const ranked = cafes.map(cafe => ({ cafe, rank: rank(cafe) }))
     .sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.cafe.name.localeCompare(b.cafe.name));
@@ -1907,58 +1960,286 @@ function hoursText(cafe) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Trees — only a caution, since most trees have no mapped size
+// Trees — from the city's own register, with OpenStreetMap as the backup
 // ─────────────────────────────────────────────────────────────
-const TREE_DEFAULT_HEIGHT_M = 10;
-const TREE_DEFAULT_CROWN_M = 8;
-const TREE_REACH_M = 100;
+// A tree is { pos: [lng, lat], height, radius (of the crown), evergreen }, in meters.
+const TREE_REACH_M = 100; // how far around an area trees are loaded
+const TREE_GIVE_UP_AFTER_MS = 10000;
+const EVERGREENS = new Set(['Abies', 'Araucaria', 'Arbutus', 'Calocedrus', 'Cedrus', 'Chamaecyparis', 'Cryptomeria',
+  'Cupressocyparis', 'Cupressus', 'Eriobotrya', 'Eucalyptus', 'Ilex', 'Juniperus', 'Laurus', 'Ligustrum', 'Olea',
+  'Photinia', 'Picea', 'Pinus', 'Pseudotsuga', 'Sequoia', 'Sequoiadendron', 'Taxus', 'Thuja', 'Trachycarpus', 'Tsuga']);
 
-async function loadTrees({ s, w, n, e }) {
-  const list = cafes;
-  const padLat = TREE_REACH_M / 111320, padLng = padLat / Math.cos(s * Math.PI / 180);
-  try {
-    const around = { s: s - padLat, w: w - padLng, n: n + padLat, e: e + padLng };
-    const { elements } = await loadArea('trees', around, bbox => `
+// Fills gaps with typical values, taken from about 4,000 fully measured trees in Berlin:
+// a trunk of 60 cm around means about 9 m of height, 150 cm about 15 m, and a crown is
+// about three quarters as wide as the tree is tall.
+function makeTree(lng, lat, { height, crown, trunkCm, evergreen }) {
+  const inRange = (value, min, max) => value >= min && value <= max ? value : null;
+  const round = value => Math.round(value * 10) / 10;
+  const h = inRange(height, 1, 45) ?? (trunkCm > 0 ? Math.min(25, Math.max(3, 1.2 * Math.sqrt(trunkCm))) : 10);
+  const c = Math.min(inRange(crown, 0.5, 35) ?? 0.74 * h, 1.5 * h);
+  return { pos: [lng, lat], height: round(h), radius: round(c / 2), evergreen };
+}
+
+async function getJson(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(TREE_GIVE_UP_AFTER_MS) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+// Street trees and park trees are separate lists
+async function berlinTrees({ s, w, n, e }) {
+  const lists = await Promise.all(['strassenbaeume', 'anlagenbaeume'].map(type => getJson(
+    'https://gdi.berlin.de/services/wfs/baumbestand?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature' +
+    `&TYPENAMES=baumbestand:${type}&PROPERTYNAME=geom,gattung,baumhoehe,kronedurch,stammumfg` +
+    `&OUTPUTFORMAT=application/json&SRSNAME=EPSG:4326&BBOX=${s},${w},${n},${e},urn:ogc:def:crs:EPSG::4326`)));
+  return lists.flatMap(({ features }) => features).filter(f => f.geometry).map(({ geometry, properties: p }) =>
+    makeTree(...geometry.coordinates, {
+      height: p.baumhoehe, crown: p.kronedurch, trunkCm: p.stammumfg, evergreen: EVERGREENS.has(p.gattung)
+    }));
+}
+
+async function parisTrees({ s, w, n, e }) {
+  const params = new URLSearchParams({
+    select: 'geo_point_2d,hauteurenm,circonferenceencm,genre',
+    where: `in_bbox(geo_point_2d,${s},${w},${n},${e})`
+  });
+  const list = await getJson(`https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/les-arbres/exports/json?${params}`);
+  return list.filter(t => t.geo_point_2d).map(t => makeTree(t.geo_point_2d.lon, t.geo_point_2d.lat, {
+    height: t.hauteurenm, trunkCm: t.circonferenceencm, evergreen: EVERGREENS.has(t.genre)
+  }));
+}
+
+async function openStreetMapTrees({ s, w, n, e }) {
+  const elements = await queryOverpass(`
 [out:json][timeout:15][maxsize:33554432];
-node["natural"="tree"](${bbox});
+node["natural"="tree"](${s},${w},${n},${e});
 out body;
 `, { retryDelays: [0], quiet: true });
+  return elements.map(({ lat, lon, tags = {} }) => makeTree(lon, lat, {
+    height: parseFloat(tags.height), crown: parseFloat(tags.diameter_crown), trunkCm: parseFloat(tags.circumference) * 100,
+    evergreen: tags.leaf_cycle === 'evergreen' || EVERGREENS.has(tags.genus)
+  }));
+}
+
+// Trees in an area and a bit around it. The map and the venue search often ask for the
+// same area, so the last few answers are shared, also while they are still loading.
+const treeLoads = []; // { area, trees: Promise }
+function getTrees({ s, w, n, e }) {
+  const padLat = TREE_REACH_M / 111320, padLng = padLat / Math.cos(s * Math.PI / 180);
+  const area = { s: s - padLat, w: w - padLng, n: n + padLat, e: e + padLng };
+  const known = treeLoads.find(l => covers(l.area, area));
+  if (known) return known.trees;
+
+  const loadTrees = city.loadTrees;
+  const load = { area };
+  load.trees = loadArea('city-trees', area, async wide => {
+    const trees = await loadTrees(wide);
+    if (trees.length === 0) throw new Error('no trees listed here'); // the registers end at the city limits
+    return trees;
+  })
+    .catch(err => {
+      console.warn('[trees] city register failed:', err.message);
+      return loadArea('osm-trees', area, openStreetMapTrees);
+    })
+    .then(result => {
+      load.area = result.area;
+      return result.elements;
+    });
+  load.trees.catch(() => treeLoads.splice(treeLoads.indexOf(load), 1)); // ask again next time
+  treeLoads.unshift(load);
+  treeLoads.length = Math.min(treeLoads.length, 4);
+  return load.trees;
+}
+
+// Trees near each venue, to tell dappled from full sun
+async function loadVenueTrees(area) {
+  const list = cafes;
+  try {
+    const trees = await getTrees(area);
     if (list !== cafes) return; // a newer search took over
-    const trees = elements.map(({ lat, lon, tags = {} }) => ({
-      pos: [lon, lat],
-      height: parseFloat(tags.height) || TREE_DEFAULT_HEIGHT_M,
-      radius: (parseFloat(tags.diameter_crown) || TREE_DEFAULT_CROWN_M) / 2,
-      evergreen: tags.leaf_cycle === 'evergreen'
-    }));
     cafes.forEach(cafe => {
       cafe.trees = trees.filter(t => distanceM(t.pos, [cafe.lng, cafe.lat]) <= TREE_REACH_M);
     });
     updateAllShadeStatus();
+    updateDayInfo({ keepOld: true }); // sun times depend on trees too
   } catch (err) {
     console.warn('[trees]', err.message);
-    if (list === cafes) showStatus('Tree data unavailable, so tree shade is not marked.', 5000);
+    if (list === cafes) showStatus('Tree data unavailable, so dappled shade is not marked.', 5000);
   }
 }
 
-// True when a tree could cover every spot that would otherwise be in the sun
-function mayBeUnderTrees(cafe, offset) {
-  const month = Number(selectedDay().slice(5, 7));
-  const trees = month >= 4 && month <= 10 ? cafe.trees : cafe.trees.filter(t => t.evergreen);
-  if (trees.length === 0) return false;
-  const { sun, len } = offset;
-  const toSun = [-Math.sin(sun.azimuth), -Math.cos(sun.azimuth)];
-  const mPerDegLng = 111320 * Math.cos(cafe.lat * Math.PI / 180);
+// ─────────────────────────────────────────────────────────────
+// Tree model — a trunk with an egg-shaped crown from a third of the height to the top
+// ─────────────────────────────────────────────────────────────
+const LEAF_SHADE = 0.8;  // how dark a tree's shadow is compared with a building's
+const BARE_SHADE = 0.2;  // without leaves
+const TRUNK_SHADOW_M = 0.5;
 
-  return cafe.terracePoints.filter(pt => !isShaded(pt, offset, cafe.nearby)).every(([x, y]) =>
-    trees.some(({ pos, height, radius }) => {
-      const dx = (pos[0] - x) * mPerDegLng, dy = (pos[1] - y) * 111320;
-      const along = dx * toSun[0] + dy * toSun[1];   // distance toward the sun
-      const aside = Math.abs(dx * toSun[1] - dy * toSun[0]);
-      if (aside > radius || along + radius < 0) return false;
-      // Height of the sun's ray as it passes the crown, which starts at a third of the tree
-      return (along - radius) / len < height && (along + radius) / len > height / 3;
-    })
-  );
+let shownTrees = [];     // trees on the map, for their shapes and drawn shadows
+
+function isLeafSeason() {
+  const month = Number(selectedDay().slice(5, 7));
+  return month >= 4 && month <= 10;
+}
+
+// The crown's shadow is an ellipse on the ground. In meters: its distance from the trunk
+// per axis (east, north), and half its length and width.
+function crownShadow({ pos, height, radius }, { dx, dy, len }) {
+  const middle = height * 2 / 3, halfTall = height / 3;
+  return {
+    east: middle * dx * 111320 * Math.cos(pos[1] * Math.PI / 180),
+    north: middle * dy * 111320,
+    halfLength: Math.hypot(radius, halfTall * len),
+    halfWidth: radius
+  };
+}
+
+// True when a tree crown stands between a point and the sun. Bare trees don't count.
+function isUnderTrees([x, y], offset, trees) {
+  if (trees.length === 0) return false;
+  const leafSeason = isLeafSeason();
+  const mPerDegLng = 111320 * Math.cos(y * Math.PI / 180);
+  const away = [Math.sin(offset.sun.azimuth), Math.cos(offset.sun.azimuth)]; // from the sun
+
+  return trees.some(tree => {
+    if (!leafSeason && !tree.evergreen) return false;
+    const { east, north, halfLength, halfWidth } = crownShadow(tree, offset);
+    const px = (x - tree.pos[0]) * mPerDegLng - east, py = (y - tree.pos[1]) * 111320 - north;
+    const along = px * away[0] + py * away[1], aside = px * away[1] - py * away[0];
+    return (along / halfLength) ** 2 + (aside / halfWidth) ** 2 <= 1;
+  });
+}
+
+// Soft round shadows with specks of light, stretched and turned for each tree. Much faster
+// than drawing thousands of blurred ellipses on every move of the time slider. There are a
+// few versions, so that neighboring trees don't look the same.
+const CROWN_SPRITE_R = 48, CROWN_SPRITE_EDGE = 1.2; // the soft edge reaches a bit beyond the crown
+const LEAFY_CROWNS = makeCrownSprites('32, 62, 22');
+const BARE_CROWNS = makeCrownSprites('26, 21, 16');
+
+function makeCrownSprites(rgb) {
+  let seed = 7;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647; // the same specks every time
+  return Array.from({ length: 6 }, () => {
+    const canvas = document.createElement('canvas');
+    const size = canvas.width = canvas.height = Math.ceil(2 * CROWN_SPRITE_R * CROWN_SPRITE_EDGE);
+    const ctx = canvas.getContext('2d');
+    const spot = (x, y, r, stops) => {
+      const fill = ctx.createRadialGradient(x, y, 0, x, y, r);
+      for (const [at, alpha] of stops) fill.addColorStop(at, `rgba(${rgb}, ${alpha})`);
+      ctx.fillStyle = fill;
+      ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+    };
+    // 0.83 is the edge of the crown
+    spot(size / 2, size / 2, size / 2, [[0, 1], [0.6, 0.95], [0.83, 0.5], [1, 0]]);
+    ctx.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 26; i++) {
+      const turn = random() * 2 * Math.PI, far = Math.sqrt(random()) * CROWN_SPRITE_R * 0.95;
+      spot(size / 2 + far * Math.cos(turn), size / 2 + far * Math.sin(turn),
+        CROWN_SPRITE_R * (0.09 + 0.1 * random()), [[0, 0.65], [0.45, 0.5], [1, 0]]);
+    }
+    return canvas;
+  });
+}
+
+// Drawn under the building shadows, so trees don't darken those. Where crowns overlap, less
+// light gets through, so their shadows do add up.
+function drawTreeShadows(ctx, offset) {
+  const { s, w, n, e } = shadowArea;
+  const { width, height } = shadowCanvas;
+  const mercY = lat => maplibregl.MercatorCoordinate.fromLngLat([0, lat]).y;
+  const top = mercY(n), scaleX = width / (e - w), scaleY = height / (mercY(s) - top);
+  const cosLat = Math.cos((s + n) / 2 * Math.PI / 180);
+  const pxPerM = scaleX / (111320 * cosLat);
+  const angle = Math.atan2(-offset.dy, offset.dx * cosLat);
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const leafSeason = isLeafSeason();
+  const showTrunks = pxPerM * TRUNK_SHADOW_M >= 1;
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-over';
+  ctx.strokeStyle = '#1a1510';
+  ctx.lineWidth = TRUNK_SHADOW_M * pxPerM;
+  for (const [i, tree] of shownTrees.entries()) {
+    const shadow = crownShadow(tree, offset);
+    const footX = (tree.pos[0] - w) * scaleX, footY = (mercY(tree.pos[1]) - top) * scaleY;
+    const x = footX + shadow.east * pxPerM, y = footY - shadow.north * pxPerM;
+    const reach = shadow.halfLength * pxPerM * CROWN_SPRITE_EDGE;
+    if (x + reach < 0 || x - reach > width || y + reach < 0 || y - reach > height) continue;
+
+    const leafy = leafSeason || tree.evergreen;
+    const crowns = leafy ? LEAFY_CROWNS : BARE_CROWNS;
+    const sprite = crowns[i % crowns.length];
+    ctx.globalAlpha = leafy ? LEAF_SHADE : BARE_SHADE;
+    const a = shadow.halfLength * pxPerM / CROWN_SPRITE_R, b = shadow.halfWidth * pxPerM / CROWN_SPRITE_R;
+    ctx.setTransform(a * cos, a * sin, -b * sin, b * cos, x, y);
+    ctx.drawImage(sprite, -sprite.width / 2, -sprite.height / 2);
+    if (showTrunks) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.beginPath();
+      ctx.moveTo(footX, footY);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+// Trees are shown at the zoom levels where venues can be searched
+async function updateTrees() {
+  if (!shadowLayerReady) return;
+  let trees = [];
+  if (isZoomSufficient()) {
+    const forCity = city, view = boundsArea();
+    try {
+      trees = await getTrees(view);
+    } catch (err) {
+      console.warn('[trees]', err.message);
+    }
+    if (forCity !== city || !isZoomSufficient() || !covers(boundsArea(0.5), view)) return; // moved on
+  }
+  if (trees === shownTrees || (trees.length === 0 && shownTrees.length === 0)) return;
+  shownTrees = trees;
+  map.getSource('trees').setData(treeShapes(trees));
+  computeShadows();
+}
+
+// Each tree as stacked slices: [from, to, width], the first two as parts of the height
+const TREE_SLICES = [[0.33, 0.5, 0.75], [0.5, 0.82, 1], [0.82, 1, 0.6]];
+const TREE_SIDES = 8;
+function treeShapes(trees) {
+  const features = [];
+  for (const tree of trees) {
+    const { pos: [lng, lat], height, radius, evergreen } = tree;
+    const perLng = 1 / (111320 * Math.cos(lat * Math.PI / 180)), perLat = 1 / 111320;
+    const slice = (r, from, to, part) => {
+      const ring = [];
+      for (let i = 0; i <= TREE_SIDES; i++) {
+        const turn = (i % TREE_SIDES) / TREE_SIDES * 2 * Math.PI;
+        ring.push([lng + r * Math.cos(turn) * perLng, lat + r * Math.sin(turn) * perLat]);
+      }
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'Polygon', coordinates: [ring] },
+        properties: { from: from * height, to: to * height, part, evergreen }
+      });
+    };
+    slice(Math.max(0.15, height * 0.015), 0, 0.35, 'trunk');
+    for (const [from, to, width] of TREE_SLICES) slice(radius * width, from, to, 'crown');
+  }
+  return { type: 'FeatureCollection', features };
+}
+
+// Bare crowns in winter are paler and more see-through
+function updateTreeColors() {
+  if (!shadowLayerReady) return;
+  const leaves = isLeafSeason();
+  map.setPaintProperty('trees', 'fill-extrusion-color', ['case',
+    ['==', ['get', 'part'], 'trunk'], 'hsl(28, 22%, 42%)',
+    ['get', 'evergreen'], 'hsl(130, 20%, 45%)',
+    leaves ? 'hsl(95, 28%, 55%)' : 'hsl(38, 14%, 62%)'
+  ]);
+  map.setPaintProperty('trees', 'fill-extrusion-opacity', leaves ? 0.7 : 0.35);
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -2077,8 +2358,7 @@ function renderCafes(elements, terraces) {
       covered: Boolean(terrace?.covered),
       nearby: buildingsNear(terracePoints),
       trees: [],
-      treeShade: false,
-      sunRanges: null,     // filled in by updateDayInfo()
+      lightRanges: null,     // filled in by updateDayInfo()
       openIntervals: null,
       popup: new maplibregl.Popup({ offset: 18, closeButton: false }),
       card,
@@ -2156,12 +2436,15 @@ function flyToVisible(cafe, zoom) {
 function updateSidebarHeader() {
   const visible = cafes.filter(isVisible);
   const total = visible.length;
-  const sunny = visible.filter(c => c.shade === 'sunny').length;
-  const shady = visible.filter(c => c.shade === 'shady').length;
-  $('sidebar-header-text').textContent =
+  const count = shade => visible.filter(c => c.shade === shade).length;
+  // Phones show only the symbols and numbers, to fit one line
+  const part = (symbol, shade, label) =>
+    `<span class="count">${symbol} ${count(shade)}<span class="count-label"> ${label}</span></span>`;
+  $('sidebar-header-text').innerHTML =
     cafes.length === 0
       ? '0 venues — click "Search venues"'
-      : `${total} venues  ·  ☀ ${sunny} in sun  ·  ☁ ${shady} in shade`;
+      : [`<span class="count">${total} venues</span>`, part('☀', 'sunny', 'in sun'),
+          part('◐', 'dappled', 'dappled'), part('☁', 'shady', 'in shade')].join(' · ');
 }
 
 // ── Phone layout: controls live in the bottom panel ─────────
@@ -2304,7 +2587,8 @@ placeControls();
 // Filter
 // ─────────────────────────────────────────────────────────────
 function isVisible(cafe) {
-  return (activeFilter === 'all' || cafe.shade === activeFilter) &&
+  // Dappled is a bit of both, so those venues show up under "In sun" and "In shade"
+  return (activeFilter === 'all' || cafe.shade === activeFilter || cafe.shade === 'dappled') &&
          (activeCategories.size === 0 || activeCategories.has(cafeCategory(cafe))) &&
          !(hideClosed && openStatus(cafe).state === 'closed');
 }
@@ -2387,7 +2671,7 @@ $('search-btn').addEventListener('click', async () => {
       showStatus(`Found ${venues.length} venues.`);
     }
     updateDayInfo();
-    loadTrees(area);
+    loadVenueTrees(area);
   } catch (err) {
     console.error(err);
     showStatus(err.message, 6000);
@@ -2413,6 +2697,7 @@ $('time-slider').addEventListener('input', () => {
 
 $('date-input').addEventListener('change', () => {
   updateSunInfo();
+  updateTreeColors();
   computeShadows();
   updateDayInfo();
 });
@@ -2427,6 +2712,7 @@ map.on('idle', () => {
   needsShadowRefresh = false;
   updateSunInfo();
   updateShadows();
+  updateTrees();
 });
 
 // ─────────────────────────────────────────────────────────────
