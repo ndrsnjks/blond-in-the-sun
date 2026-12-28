@@ -182,6 +182,10 @@
     input[type="date"]:focus,
     input[type="number"]:focus { border-bottom-color: var(--amber); }
 
+    #date-input { color-scheme: dark; cursor: pointer; } /* light calendar icon, dark calendar */
+    #date-input:hover { border-bottom-color: var(--amber); }
+    #date-input::-webkit-calendar-picker-indicator { cursor: pointer; }
+
     input[type="range"] {
       -webkit-appearance: none;
       width: 140px;
@@ -650,7 +654,7 @@
       }
       #sheet-controls .ctrl-group { display: contents; }
       #sheet-controls label { display: none; }
-      #date-input { height: 44px; padding: 0; font-size: 16px; border-bottom: none; color-scheme: dark; }
+      #date-input { height: 44px; padding: 0; font-size: 16px; border-bottom: none; }
       #cloud-display { font-size: 13px; text-align: right; overflow: hidden; text-overflow: ellipsis; }
       #time-display { order: 1; font-size: 22px; min-width: 58px; text-align: right; }
 
@@ -797,7 +801,7 @@
 
   <div class="ctrl-group">
     <label>Date</label>
-    <input type="date" id="date-input" aria-label="Date" />
+    <input type="date" id="date-input" aria-label="Date" required />
   </div>
 
   <div class="ctrl-group">
@@ -2693,6 +2697,13 @@ $('time-slider').addEventListener('input', () => {
     updateSunInfo();
     computeShadows();
   });
+});
+
+// Open the calendar from anywhere on the field, not just its small icon
+$('date-input').addEventListener('click', () => {
+  try {
+    $('date-input').showPicker();
+  } catch { /* older browsers: the icon still works */ }
 });
 
 $('date-input').addEventListener('change', () => {
