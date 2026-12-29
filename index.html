@@ -9,11 +9,14 @@
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;1,400&family=Inter:wght@300;400;500&display=swap" rel="stylesheet" />
 
   <!-- MapLibre GL JS -->
-  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
-  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet"
+        integrity="sha384-MinO0mNliZ3vwppuPOUnGa+iq619pfMhLVUXfC4LHwSCvF9H+6P/KO4Q7qBOYV5V" crossorigin="anonymous" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
+          integrity="sha384-SYKAG6cglRMN0RVvhNeBY0r3FYKNOJtznwA0v7B5Vp9tr31xAHsZC0DqkQ/pZDmj" crossorigin="anonymous"></script>
 
   <!-- SunCalc -->
-  <script src="https://unpkg.com/suncalc@1.9.0/suncalc.js"></script>
+  <script src="https://unpkg.com/suncalc@1.9.0/suncalc.js"
+          integrity="sha384-oiKvfHOCwLd5BVeyS4Zc1WW9KNRFXyXCkijYVrNbvw6BzoPFC+HiHzZi8FlRAvQ3" crossorigin="anonymous"></script>
 
 
   <style>
@@ -1278,12 +1281,15 @@ function ringArea(ring, scale) {
 }
 
 function buildingHeight(b) {
-  return parseFloat(
+  // Note: `?? 10` could never apply — undefined * 3.5 is NaN, not nullish.
+  // Fall back to the same unknown height the map tiles use, so estimateHeights
+  // can replace it with the neighbor median instead of propagating NaN.
+  const h = parseFloat(
     b.properties?.render_height ??
     b.properties?.height ??
-    (b.properties?.['building:levels'] * 3.5) ??
-    10
+    (b.properties?.['building:levels'] * 3.5)
   );
+  return Number.isFinite(h) ? h : UNKNOWN_HEIGHT_M;
 }
 
 // Shadow offset in degrees per meter of building height, or null when the sun is down.
@@ -2426,7 +2432,7 @@ function renderCafes(elements, terraces) {
     card.className = 'cafe-card unknown';
     card.innerHTML = `
       <div class="cafe-name">${escapeHtml(name)}</div>
-      <div class="cafe-meta">${amenity} · ${el.lat.toFixed(4)}, ${el.lon.toFixed(4)}</div>
+      <div class="cafe-meta">${escapeHtml(amenity)} · ${el.lat.toFixed(4)}, ${el.lon.toFixed(4)}</div>
       <span class="cafe-badge badge-unknown">? Checking…</span>
       <div class="cafe-extra"></div>
     `;
@@ -2938,7 +2944,9 @@ placeInput.addEventListener('input', () => {
   const q = placeInput.value.trim();
   placeClear.style.display = q ? 'block' : 'none';
   clearTimeout(placeDebounce);
-  if (q.length < 2) { placeResults.style.display = 'none'; return; }
+  // closePlaceResults() also bumps placeQuery, so an in-flight answer to the
+  // previous query can no longer reopen the dropdown with stale suggestions.
+  if (q.length < 2) { closePlaceResults(); return; }
   placeDebounce = setTimeout(() => searchPlace(q), 300);
 });
 
