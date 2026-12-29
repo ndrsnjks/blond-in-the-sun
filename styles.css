@@ -573,6 +573,8 @@
       transition: transform .15s;
     }
     .cafe-marker:hover { transform: scale(1.15); }
+    .cafe-marker .ic { width: 15px; height: 15px; color: var(--paper); display: block; }
+    .sprite { position: absolute; width: 0; height: 0; }
     .cafe-marker.sunny   { background: rgba(212,136,10,0.85); border-color: var(--amber); }
     .cafe-marker.dappled { background: linear-gradient(135deg, rgba(212,136,10,0.9) 50%, rgba(80,72,60,0.9) 50%); border-color: var(--dappled); }
     .cafe-marker.shady   { background: rgba(80,72,60,0.85);   border-color: #7a7060; }

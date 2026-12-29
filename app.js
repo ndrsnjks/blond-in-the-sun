@@ -66,6 +66,8 @@ let selectedCafe = null;
 const CATEGORY_MAP = { cafe: 'café', bar: 'bar', pub: 'bar', restaurant: 'restaurant', biergarten: 'biergarten', ice_cream: 'ice cream' };
 const ALL_CATEGORIES = ['café', 'bar', 'restaurant', 'biergarten', 'ice cream'];
 const CATEGORY_LABELS = { café: 'Café', bar: 'Bar', restaurant: 'Restaurant', biergarten: 'Biergarten', 'ice cream': 'Ice cream' };
+// Marker icon per category — sprite symbols live in index.html; unmapped types get the generic venue icon
+const CATEGORY_ICONS = { café: 'i-coffee', bar: 'i-beer', biergarten: 'i-beer', 'ice cream': 'i-icecream', restaurant: 'i-cutlery' };
 let activeCategories = new Set(ALL_CATEGORIES);
 let shadowLayerReady = false;
 const sidebar = document.getElementById('sidebar');
@@ -1486,10 +1488,11 @@ function renderCafes(elements, terraces) {
     `;
     $('cafe-list').appendChild(card);
 
-    // Map marker
+    // Map marker — icon follows the venue type (sprite in index.html), always light ink
     const markerEl = document.createElement('div');
     markerEl.className = 'cafe-marker unknown';
-    markerEl.textContent = '🍺';
+    const category = CATEGORY_MAP[el.tags?.amenity] || amenity;
+    markerEl.innerHTML = `<svg class="ic" aria-hidden="true"><use href="#${CATEGORY_ICONS[category] || 'i-venue'}"/></svg>`;
 
     const marker = new maplibregl.Marker({ element: markerEl })
       .setLngLat([el.lon, el.lat])
