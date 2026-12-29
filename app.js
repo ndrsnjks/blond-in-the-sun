@@ -2151,3 +2151,14 @@ citySelect.addEventListener('change', () => {
   map.setMaxBounds(city.bounds);
   updateSunInfo();
 });
+
+// ─────────────────────────────────────────────────────────────
+// PWA — service worker for the offline app shell + installability.
+// Registered on load so it never blocks first render; failures (e.g. file://)
+// are logged and ignored.
+// ─────────────────────────────────────────────────────────────
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(err => console.warn('[sw]', err.message));
+  });
+}

@@ -22,6 +22,8 @@ Currently covers **Berlin**, **Paris** and **Warsaw**.
   rectangle; sun/shade badges need zoom ≥ 14, where building data exists
 - 🏷️ Filters: all / in sun / in shade / hide closed
 - 📍 Place search and geolocation
+- 📲 Installable PWA — add to home screen on Android/iOS; the app shell works
+  offline (map tiles and live data need network)
 - 🌅 Sunrise/sunset times and a night indicator
 
 ## How it works
@@ -29,9 +31,11 @@ Currently covers **Berlin**, **Paris** and **Warsaw**.
 Everything runs client-side as static files — no build step, no backend, no
 API keys. `index.html` is the page shell; the code lives in `app.js` (app
 logic and state), `time.js` / `geo.js` (pure time and geometry helpers),
-`util.js`, and `styles.css`, loaded as native ES modules. To develop locally,
-serve the folder over HTTP (e.g. `python3 -m http.server`) — ES modules don't
-load from `file://`.
+`util.js`, and `styles.css`, loaded as native ES modules. `manifest.webmanifest`
+and `sw.js` make it an installable PWA (network-first shell caching, so online
+loads are always fresh), with app icons in `icons/`. To develop locally, serve
+the folder over HTTP (e.g. `python3 -m http.server`) — ES modules don't load
+from `file://`.
 
 - **Sun position** — [SunCalc](https://github.com/mourner/suncalc)
 - **Building shadows** — building data from [OpenStreetMap](https://www.openstreetmap.org)
