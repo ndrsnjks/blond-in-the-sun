@@ -1,3 +1,12 @@
+import { escapeHtml } from './util.js';
+import { minutesToHHMM, toCityTimeIn, fromCityTimeIn, wallDate, dayDate, dayText, addDays, addMonths, weekday } from './time.js';
+import { MAX_SHADOW_RATIO, estimateHeights, ringArea, buildingHeight, shadowOffset, covers, distanceM, pointsAround, pointInPolygon, lineCrossesRing, ringBox, pointInRing } from './geo.js';
+
+// time.js takes the time zone explicitly; these wrappers keep every call site
+// unchanged and always use the selected city's zone.
+function toCityTime(date) { return toCityTimeIn(date, city.timeZone); }
+function fromCityTime(day, mins) { return fromCityTimeIn(day, mins, city.timeZone); }
+
 // ─────────────────────────────────────────────────────────────
 // Config
 // ─────────────────────────────────────────────────────────────
@@ -78,57 +87,6 @@ function showStatus(msg, durationMs = 2500) {
   if (durationMs > 0) {
     showStatus._t = setTimeout(() => statusEl.classList.add('hidden'), durationMs);
   }
-}
-
-function minutesToHHMM(mins) {
-  const h = String(Math.floor(mins / 60)).padStart(2, '0');
-  const m = String(mins % 60).padStart(2, '0');
-  return `${h}:${m}`;
-}
-
-// All dates and times in the app are the city's local time, wherever the browser is
-const timeFormats = {};
-function timeFormat(timeZone) {
-  return timeFormats[timeZone] ??= new Intl.DateTimeFormat('en-US', {
-    timeZone, hourCycle: 'h23',
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
-  });
-}
-
-function toCityTime(date) {
-  const p = Object.fromEntries(timeFormat(city.timeZone).formatToParts(date).map(x => [x.type, x.value]));
-  return { day: `${p.year}-${p.month}-${p.day}`, mins: Number(p.hour) * 60 + Number(p.minute) };
-}
-
-function fromCityTime(day, mins) {
-  const wall = Date.parse(`${day}T00:00Z`) + mins * 60000;
-  let t = wall;
-  for (let i = 0; i < 2; i++) { // second pass settles days when the clocks change
-    const b = toCityTime(new Date(t));
-    t += wall - (Date.parse(`${b.day}T00:00Z`) + b.mins * 60000);
-  }
-  // DST gap: the requested wall time never occurs (e.g. 02:30 on spring-forward
-  // day), so the iteration lands beside it. Walk to the nearest instant whose
-  // wall clock reaches the requested time, so calculation and display agree.
-  const wallAt = t => {
-    const b = toCityTime(new Date(t));
-    return Date.parse(`${b.day}T00:00Z`) + b.mins * 60000;
-  };
-  if (wallAt(t) > wall) {
-    const origin = t;
-    for (let back = 1; back <= 180; back++) {
-      const cand = origin - back * 60000;
-      if (wallAt(cand) < wall) break;
-      t = cand;
-    }
-  } else if (wallAt(t) < wall) {
-    const origin = t;
-    for (let fwd = 1; fwd <= 180; fwd++) {
-      const cand = origin + fwd * 60000;
-      if (wallAt(cand) >= wall) { t = cand; break; }
-    }
-  }
-  return new Date(t);
 }
 
 function selectedDay() { return $('date-input').value || toCityTime(new Date()).day; }
@@ -340,82 +298,6 @@ function collectBuildings({ s, w, n, e }) {
     rings: poly.map((ring, i) => (ringArea(ring) > 0) === (i === 0) ? ring : [...ring].reverse()),
     box, height
   }));
-}
-
-// The map uses 5 m when it knows neither height nor number of floors. Give such buildings the
-// median height of the nearest known ones. Checked against official heights in Paris, this halves
-// the average error from 12 m to 6 m. Small buildings are often sheds or garages, so they stay low.
-const UNKNOWN_HEIGHT_M = 5;
-const SHED_MAX_M2 = 50;
-const NEIGHBOR_REACH_M = 100;
-const NEIGHBOR_COUNT = 20;
-const NEIGHBOR_MIN = 3;
-function estimateHeights(all, mPerDegLng) {
-  const known = new Map(); // grid cell -> buildings, with cells as wide as the reach
-  const unknown = [];
-  for (const b of all) {
-    if (ringArea(b.poly[0], mPerDegLng * 111320) < SHED_MAX_M2) continue;
-    const x = (b.box.w + b.box.e) / 2 * mPerDegLng, y = (b.box.s + b.box.n) / 2 * 111320;
-    const cx = Math.floor(x / NEIGHBOR_REACH_M), cy = Math.floor(y / NEIGHBOR_REACH_M);
-    if (b.height === UNKNOWN_HEIGHT_M) {
-      unknown.push({ b, x, y, cx, cy });
-    } else {
-      const key = `${cx},${cy}`;
-      if (!known.has(key)) known.set(key, []);
-      known.get(key).push({ x, y, height: b.height });
-    }
-  }
-  for (const { b, x, y, cx, cy } of unknown) {
-    const near = [];
-    for (let i = cx - 1; i <= cx + 1; i++) {
-      for (let j = cy - 1; j <= cy + 1; j++) {
-        for (const k of known.get(`${i},${j}`) ?? []) {
-          const dist = Math.hypot(k.x - x, k.y - y);
-          if (dist <= NEIGHBOR_REACH_M) near.push({ dist, height: k.height });
-        }
-      }
-    }
-    if (near.length < NEIGHBOR_MIN) continue;
-    const heights = near.sort((p, q) => p.dist - q.dist).slice(0, NEIGHBOR_COUNT)
-      .map(k => k.height).sort((p, q) => p - q);
-    b.height = heights[heights.length >> 1];
-  }
-}
-
-// In square degrees, or in m² with the scale given. Without a scale, the sign tells the
-// direction: positive is counterclockwise.
-function ringArea(ring, scale) {
-  const [ox, oy] = ring[0]; // relative to the first corner, to keep precision
-  let area = 0;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    area += (ring[j][0] - ox) * (ring[i][1] - oy) - (ring[i][0] - ox) * (ring[j][1] - oy);
-  }
-  return scale ? Math.abs(area / 2) * scale : area / 2;
-}
-
-function buildingHeight(b) {
-  // Note: `?? 10` could never apply — undefined * 3.5 is NaN, not nullish.
-  // Fall back to the same unknown height the map tiles use, so estimateHeights
-  // can replace it with the neighbor median instead of propagating NaN.
-  const h = parseFloat(
-    b.properties?.render_height ??
-    b.properties?.height ??
-    (b.properties?.['building:levels'] * 3.5)
-  );
-  return Number.isFinite(h) ? h : UNKNOWN_HEIGHT_M;
-}
-
-// Shadow offset in degrees per meter of building height, or null when the sun is down.
-const MAX_SHADOW_RATIO = 15; // longest shadow, as a multiple of building height
-function shadowOffset(date, lat, lng) {
-  const sun = SunCalc.getPosition(date, lat, lng);
-  if (sun.altitude <= 0.01) return null;
-  const len = Math.min(1 / Math.tan(sun.altitude), MAX_SHADOW_RATIO);
-  return {
-    sun, len,
-    dx: (len * Math.sin(sun.azimuth)) / (111320 * Math.cos(lat * Math.PI / 180)),
-    dy: (len * Math.cos(sun.azimuth)) / 111320
-  };
 }
 
 // Fast update: reuse cached buildings, just recompute shadow vectors for the new time.
@@ -767,10 +649,6 @@ async function loadArea(kind, area, load) {
   }
 }
 
-function covers(a, b) {
-  return a.s <= b.s && a.w <= b.w && a.n >= b.n && a.e >= b.e;
-}
-
 // The newest saved copy that covers the whole area, or null. Browsers can block this storage;
 // the search then simply works without it.
 async function findSaved(kind, area) {
@@ -871,19 +749,6 @@ function matchTerraces(venues, terraces) {
   return matches;
 }
 
-function distanceM(a, b) {
-  return Math.hypot((a[0] - b[0]) * 111320 * Math.cos(a[1] * Math.PI / 180), (a[1] - b[1]) * 111320);
-}
-
-function pointsAround([lng, lat], radiusM, count) {
-  const dLat = radiusM / 111320;
-  const dLng = radiusM / (111320 * Math.cos(lat * Math.PI / 180));
-  return Array.from({ length: count }, (_, i) => {
-    const rad = i * 2 * Math.PI / count;
-    return [lng + dLng * Math.sin(rad), lat + dLat * Math.cos(rad)];
-  });
-}
-
 // 'sunny' if any terrace point has a clear line to the sun, 'dappled' if only trees are in
 // the way, 'shady' if buildings block it everywhere
 function checkShadeForCafe(cafe, offset) {
@@ -929,41 +794,6 @@ function isShaded(pt, { dx, dy }, buildings = venueBuildings) {
         Math.max(y, end[1]) < box.s || Math.min(y, end[1]) > box.n) return false;
     return pointInPolygon(pt, rings) || rings.some(ring => lineCrossesRing(pt, end, ring));
   });
-}
-
-function pointInPolygon(pt, [outer, ...courtyards]) {
-  return pointInRing(pt, outer) && !courtyards.some(ring => pointInRing(pt, ring));
-}
-
-function lineCrossesRing(a, b, ring) {
-  const side = (p, q, r) => (q[0]-p[0])*(r[1]-p[1]) - (q[1]-p[1])*(r[0]-p[0]) > 0;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const c = ring[j], d = ring[i];
-    if (side(a, b, c) !== side(a, b, d) && side(c, d, a) !== side(c, d, b)) return true;
-  }
-  return false;
-}
-
-function ringBox(ring) {
-  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
-  for (const [x, y] of ring) {
-    if (x < w) w = x;
-    if (x > e) e = x;
-    if (y < s) s = y;
-    if (y > n) n = y;
-  }
-  return { w, s, e, n };
-}
-
-// Ray-casting point-in-polygon
-function pointInRing(pt, ring) {
-  const [px, py] = pt;
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i], [xj, yj] = ring[j];
-    if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
 }
 
 function updateAllShadeStatus() {
@@ -1143,12 +973,6 @@ function loadOpeningHours() {
     document.head.appendChild(script);
   });
   return openingHoursLoading;
-}
-
-// The library reads dates in the browser's time zone, so hand it the city's clock time
-function wallDate(day, mins) {
-  const [y, mo, d] = day.split('-').map(Number);
-  return new Date(y, mo - 1, d, 0, mins);
 }
 
 function findOpenIntervals(cafe, day) {
@@ -1965,17 +1789,6 @@ $('time-slider').addEventListener('input', () => {
 const CALENDAR_WIDTH = 272; // same as in the CSS
 let calendarDay = null; // the day the keyboard is on; its month is shown
 
-function dayDate(day) { return new Date(`${day}T00:00Z`); }
-function dayText(day, options) { return dayDate(day).toLocaleDateString('en-US', { timeZone: 'UTC', ...options }); }
-function addDays(day, count) { return new Date(+dayDate(day) + count * 86400000).toISOString().slice(0, 10); }
-// The same day in another month, or that month's last day if it's shorter
-function addMonths(day, count) {
-  const [year, month, date] = day.split('-').map(Number);
-  const lastDate = new Date(Date.UTC(year, month + count, 0)).getUTCDate();
-  return new Date(Date.UTC(year, month - 1 + count, Math.min(date, lastDate))).toISOString().slice(0, 10);
-}
-function weekday(day) { return (dayDate(day).getUTCDay() + 6) % 7; } // 0 is Monday
-
 function updateDateButton() {
   const text = dayText(selectedDay(), { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
   $('date-btn').textContent = text;
@@ -2247,14 +2060,3 @@ citySelect.addEventListener('change', () => {
   map.setMaxBounds(city.bounds);
   updateSunInfo();
 });
-
-// ─────────────────────────────────────────────────────────────
-// XSS helper
-// ─────────────────────────────────────────────────────────────
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}

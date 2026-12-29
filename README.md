@@ -24,8 +24,12 @@ Currently covers **Berlin**, **Paris** and **Warsaw**.
 
 ## How it works
 
-Everything runs client-side in a single static `index.html` — no build step,
-no backend, no API keys.
+Everything runs client-side as static files — no build step, no backend, no
+API keys. `index.html` is the page shell; the code lives in `app.js` (app
+logic and state), `time.js` / `geo.js` (pure time and geometry helpers),
+`util.js`, and `styles.css`, loaded as native ES modules. To develop locally,
+serve the folder over HTTP (e.g. `python3 -m http.server`) — ES modules don't
+load from `file://`.
 
 - **Sun position** — [SunCalc](https://github.com/mourner/suncalc)
 - **Building shadows** — building data from [OpenStreetMap](https://www.openstreetmap.org)

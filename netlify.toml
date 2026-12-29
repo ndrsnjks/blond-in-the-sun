@@ -7,3 +7,7 @@
     X-Frame-Options = "DENY"
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
+    # Report-only for now: check the browser console after deploy, then rename to
+    # Content-Security-Policy to enforce. All scripts/styles are external files or
+    # SRI-pinned CDN copies; the app talks only to the hosts listed in connect-src.
+    Content-Security-Policy-Report-Only = "default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://tiles.openfreemap.org; connect-src 'self' https://tiles.openfreemap.org https://overpass-api.de https://overpass.kumi.systems https://maps.mail.ru https://photon.komoot.io https://api.open-meteo.com https://gdi.berlin.de https://opendata.paris.fr; worker-src 'self' blob:; child-src 'self' blob:; base-uri 'self'; form-action 'self'"
