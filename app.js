@@ -413,6 +413,7 @@ function updateSunInfo() {
 // ─────────────────────────────────────────────────────────────
 const CLOUDY_PERCENT = 75; // from here on, warn that sun is unlikely
 const CLOUD_MAX_AGE_MS = 60 * 60 * 1000;
+const CLOUD_GIVE_UP_MS = 10000; // a hung forecast fails and retries, instead of blocking clouds forever
 let cloudForecast = null;  // { loadedAt, byHour: Map('2026-06-20T17:00' -> percent) }
 let cloudLoading = false;
 let cloudCover = 0; // 0 to 1 for the selected hour; 0 without a forecast
@@ -425,7 +426,8 @@ async function loadClouds() {
   const forCity = city;
   try {
     const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${city.center[1]}&longitude=${city.center[0]}` +
-      `&hourly=cloud_cover&timezone=${encodeURIComponent(city.timeZone)}&forecast_days=16`);
+      `&hourly=cloud_cover&timezone=${encodeURIComponent(city.timeZone)}&forecast_days=16`,
+      { signal: AbortSignal.timeout(CLOUD_GIVE_UP_MS) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const { hourly } = await res.json();
     if (forCity === city) cloudForecast = { // else the city changed; updateSunInfo() below asks again
@@ -477,6 +479,7 @@ const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter', // verified responding 2026-12-29
 ];
 
 // Returns a 2 km-capped bbox centred on the map centre
@@ -1029,14 +1032,22 @@ function sortCards() {
 // ─────────────────────────────────────────────────────────────
 // Loaded on the first search only, since it's a fairly large library
 let openingHoursLoading = null;
+const OPENING_HOURS_GIVE_UP_MS = 15000; // a hung CDN script must not block hours forever
 function loadOpeningHours() {
   openingHoursLoading ??= new Promise(resolve => {
     const script = document.createElement('script');
     script.src = 'https://unpkg.com/opening_hours@3.16.0/build/opening_hours.js';
     script.integrity = 'sha256-n9gClZUj+2m+klK9Tw/uwK7Gs2RYPoyvv3VQuP6eGiQ=';
     script.crossOrigin = 'anonymous';
-    script.onload = () => resolve(true);
-    script.onerror = () => { openingHoursLoading = null; resolve(false); };
+    // A script that neither loads nor errors (hung connection) would leave this
+    // promise pending forever; time out, remove it, and allow a later retry.
+    const timer = setTimeout(() => {
+      script.remove();
+      openingHoursLoading = null;
+      resolve(false);
+    }, OPENING_HOURS_GIVE_UP_MS);
+    script.onload = () => { clearTimeout(timer); resolve(true); };
+    script.onerror = () => { clearTimeout(timer); openingHoursLoading = null; resolve(false); };
     document.head.appendChild(script);
   });
   return openingHoursLoading;
@@ -1974,6 +1985,7 @@ const placeResults = $('place-results');
 const placeClear   = $('place-clear');
 let placeDebounce;
 let placeQuery = 0; // ignore answers that arrive after a newer query
+const PLACE_GIVE_UP_MS = 8000; // a hung geocoder shows "Search unavailable" instead of hanging
 
 placeInput.addEventListener('input', () => {
   const q = placeInput.value.trim();
@@ -2025,7 +2037,7 @@ async function searchPlace(q) {
     `&bbox=${w},${s},${e},${n}&lat=${center.lat}&lon=${center.lng}`;
 
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(PLACE_GIVE_UP_MS) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const { features } = await res.json();
     if (query !== placeQuery) return;
