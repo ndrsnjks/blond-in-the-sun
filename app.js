@@ -1492,7 +1492,7 @@ function renderCafes(elements, terraces) {
     const markerEl = document.createElement('div');
     markerEl.className = 'cafe-marker unknown';
     const category = CATEGORY_MAP[el.tags?.amenity] || amenity;
-    markerEl.innerHTML = `<svg class="ic" aria-hidden="true"><use href="#${CATEGORY_ICONS[category] || 'i-venue'}"/></svg>`;
+    markerEl.innerHTML = `<svg class="ic" width="15" height="15" aria-hidden="true"><use href="#${CATEGORY_ICONS[category] || 'i-venue'}"/></svg>`;
 
     const marker = new maplibregl.Marker({ element: markerEl })
       .setLngLat([el.lon, el.lat])

@@ -13,31 +13,13 @@
     Content-Security-Policy = "default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://tiles.openfreemap.org; connect-src 'self' https://tiles.openfreemap.org https://overpass-api.de https://overpass.kumi.systems https://maps.mail.ru https://overpass.private.coffee https://photon.komoot.io https://api.open-meteo.com https://gdi.berlin.de https://opendata.paris.fr; worker-src 'self' blob:; child-src 'self' blob:; base-uri 'self'; form-action 'self'"
 
 # Tree data files change only when the tools/ pipeline regenerates them:
-# cache for a day, then revalidate.
+# cache for a day, then revalidate. Stale trees are harmless (data, not layout).
 [[headers]]
   for = "/trees/*"
   [headers.values]
     Cache-Control = "public, max-age=86400"
 
-# App code: cache for an hour so repeat visits skip the network; deploys
-# propagate within the hour (HTML itself stays must-revalidate by default).
-[[headers]]
-  for = "/app.js"
-  [headers.values]
-    Cache-Control = "public, max-age=3600"
-[[headers]]
-  for = "/time.js"
-  [headers.values]
-    Cache-Control = "public, max-age=3600"
-[[headers]]
-  for = "/geo.js"
-  [headers.values]
-    Cache-Control = "public, max-age=3600"
-[[headers]]
-  for = "/util.js"
-  [headers.values]
-    Cache-Control = "public, max-age=3600"
-[[headers]]
-  for = "/styles.css"
-  [headers.values]
-    Cache-Control = "public, max-age=3600"
+# NOTE: app JS/CSS intentionally keep Netlify's default must-revalidate.
+# Long-lived asset caching caused version skew (fresh HTML + stale CSS/JS),
+# which broke the layout when the icon sprite shipped. These files are small;
+# ETag revalidation costs little and keeps HTML, CSS and JS from one deploy.
