@@ -1846,6 +1846,7 @@ $('search-btn').addEventListener('click', async () => {
     } else {
       showStatus(`Found ${venues.length} venues.${zoomHint}`);
     }
+    armInstallPrompt(); // engaged user — a good moment to offer installing
     updateDayInfo();
     loadVenueTrees(area);
   } catch (err) {
@@ -2162,3 +2163,72 @@ if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(err => console.warn('[sw]', err.message));
   });
 }
+
+// ─────────────────────────────────────────────────────────────
+// Install prompt (mobile). Android/Chrome: capture beforeinstallprompt and
+// show our own banner whose Install button triggers the native dialog.
+// iOS has no programmatic prompt: show Share → Add to Home Screen instructions.
+// Shown once the user has engaged (first search or 45 s), never when already
+// installed, and at most once per cooldown after a dismissal.
+// ─────────────────────────────────────────────────────────────
+const INSTALL_KEY = 'install-dismissed-at';
+const INSTALL_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000;
+const INSTALL_DELAY_MS = 45 * 1000;
+let deferredInstallPrompt = null;
+let installArmed = false;
+
+function isStandalone() {
+  return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+}
+function isIOS() {
+  return /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); // iPadOS with desktop UA
+}
+function installDismissedRecently() {
+  try { return Date.now() - Number(localStorage.getItem(INSTALL_KEY) || 0) < INSTALL_COOLDOWN_MS; }
+  catch { return false; }
+}
+function hideInstallBanner() { $('install-banner').classList.add('hidden'); }
+
+function maybeShowInstallBanner() {
+  if (!installArmed || !phoneLayout.matches || isStandalone() || installDismissedRecently()) return;
+  if (!deferredInstallPrompt && !isIOS()) return; // Android: only once the browser offers install
+  if (isIOS()) {
+    $('install-hint').textContent = 'Tap Share, then “Add to Home Screen”.';
+    $('install-btn').classList.add('hidden');
+  }
+  $('install-banner').classList.remove('hidden');
+}
+function armInstallPrompt() {
+  installArmed = true;
+  maybeShowInstallBanner();
+}
+
+window.addEventListener('beforeinstallprompt', e => {
+  if (!phoneLayout.matches) return; // desktop keeps the browser's own install UI
+  e.preventDefault(); // replace the mini-infobar with our banner
+  deferredInstallPrompt = e;
+  maybeShowInstallBanner();
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  hideInstallBanner();
+});
+$('install-btn').addEventListener('click', async () => {
+  if (!deferredInstallPrompt) return;
+  const promptEvent = deferredInstallPrompt;
+  deferredInstallPrompt = null;
+  hideInstallBanner();
+  promptEvent.prompt();
+  try {
+    const { outcome } = await promptEvent.userChoice;
+    if (outcome !== 'accepted') {
+      try { localStorage.setItem(INSTALL_KEY, String(Date.now())); } catch { /* storage blocked */ }
+    }
+  } catch { /* ignore */ }
+});
+$('install-dismiss').addEventListener('click', () => {
+  hideInstallBanner();
+  try { localStorage.setItem(INSTALL_KEY, String(Date.now())); } catch { /* storage blocked */ }
+});
+setTimeout(armInstallPrompt, INSTALL_DELAY_MS);

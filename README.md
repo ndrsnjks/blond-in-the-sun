@@ -23,7 +23,8 @@ Currently covers **Berlin**, **Paris** and **Warsaw**.
 - 🏷️ Filters: all / in sun / in shade / hide closed
 - 📍 Place search and geolocation
 - 📲 Installable PWA — add to home screen on Android/iOS; the app shell works
-  offline (map tiles and live data need network)
+  offline (map tiles and live data need network). Mobile users get a dismissible
+  install banner (native prompt on Android, Share-sheet instructions on iOS)
 - 🌅 Sunrise/sunset times and a night indicator
 
 ## How it works

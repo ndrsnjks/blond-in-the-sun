@@ -128,6 +128,16 @@
 
 <div id="status" class="hidden" role="status" aria-live="polite">Loading…</div>
 
+<!-- Install prompt (mobile) — shown by app.js once the user has engaged -->
+<div id="install-banner" class="hidden" role="dialog" aria-label="Install the app">
+  <div class="install-text">
+    <strong>Install Blond in the Sun</strong>
+    <span id="install-hint">Add it to your home screen for one-tap access.</span>
+  </div>
+  <button id="install-btn" type="button">Install</button>
+  <button id="install-dismiss" type="button" aria-label="Dismiss install prompt">✕</button>
+</div>
+
 <script type="module" src="app.js"></script>
 </body>
 </html>
