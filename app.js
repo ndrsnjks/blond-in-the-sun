@@ -204,6 +204,17 @@ map.on('load', () => {
     }
   }, layers[lastBuildingIndex + 1]?.id);
 
+  // The area the last venue search covered (see showSearchArea)
+  map.addSource('search-area', { type: 'geojson', data: EMPTY_FC });
+  map.addLayer({
+    id: 'search-area-fill', type: 'fill', source: 'search-area',
+    paint: { 'fill-color': '#d4880a', 'fill-opacity': 0.06 }
+  });
+  map.addLayer({
+    id: 'search-area-line', type: 'line', source: 'search-area',
+    paint: { 'line-color': '#d4880a', 'line-opacity': 0.45, 'line-width': 1.5, 'line-dasharray': [2, 2] }
+  });
+
   console.log('[shadows] layer added, firstBuildingLayer:', firstBuildingLayer);
   shadowLayerReady = true;
   updateSunInfo();
@@ -496,8 +507,22 @@ function isZoomSufficient() {
 function updateSearchBtn() {
   const btn = $('search-btn');
   if (!btn.disabled) {
-    btn.textContent = isZoomSufficient() ? 'Search venues' : 'Zoom in to search';
+    btn.textContent = 'Search venues';
+    btn.title = 'Venues within ~1 km of the map center — the dashed rectangle shows the searched area';
   }
+}
+
+// The rectangle the last venue search covered. getSearchBbox() caps every search
+// at ~1 km around the map center, so this stays the same size at any zoom.
+const EMPTY_FC = { type: 'FeatureCollection', features: [] };
+function showSearchArea(area) {
+  const ring = [[area.w, area.s], [area.e, area.s], [area.e, area.n], [area.w, area.n], [area.w, area.s]];
+  map.getSource('search-area')?.setData({
+    type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] }
+  });
+}
+function hideSearchArea() {
+  map.getSource('search-area')?.setData(EMPTY_FC);
 }
 
 // Venues with any kind of outdoor seating, plus terraces mapped as their own shape
@@ -753,6 +778,9 @@ function matchTerraces(venues, terraces) {
 // the way, 'shady' if buildings block it everywhere
 function checkShadeForCafe(cafe, offset) {
   if (!shadowLayerReady) return 'unknown';
+  // Building footprints only exist in the tiles from SHADOW_MIN_ZOOM up; below
+  // that nothing can cast a shadow, so don't claim every venue is sunny.
+  if (map.getZoom() < SHADOW_MIN_ZOOM) return 'unknown';
   if (!offset) return 'shady'; // nighttime
   if (cafe.terracePoints.length === 0) return 'unknown'; // no outdoor spot nearby
 
@@ -858,14 +886,16 @@ const SUN_STEP_MIN = 5;
 let dayRun = 0;
 
 // Recompute everything that depends on the day, not the time: sun times and opening
-// hours. Works in short slices so the page stays responsive. With keepOld, the previous
-// results stay on screen until the new ones are ready.
+// hours. Sun times are scanned lazily in the background (fillLightRanges) so a long
+// venue list never blocks the page; opening hours are re-read here. With keepOld,
+// the previous opening hours stay on screen until the new ones are ready.
 async function updateDayInfo({ keepOld = false } = {}) {
   const run = ++dayRun;
   const day = selectedDay();
   const list = cafes;
   if (list.length === 0) return;
-  if (!keepOld) list.forEach(cafe => { cafe.lightRanges = null; cafe.openIntervals = null; });
+  list.forEach(cafe => { cafe.lightRanges = null; });
+  if (!keepOld) list.forEach(cafe => { cafe.openIntervals = null; });
 
   const offsetAt = mins => shadowOffset(fromCityTime(day, mins), list[0].lat, list[0].lng);
   const steps = [];
@@ -873,22 +903,59 @@ async function updateDayInfo({ keepOld = false } = {}) {
     const offset = offsetAt(mins);
     if (offset) steps.push({ mins, offset });
   }
+  lightCtx = { day, steps, offsetAt };
 
-  let sliceStart = performance.now();
-  for (const cafe of list) {
-    cafe.lightRanges = findLightRanges(cafe, steps, offsetAt);
-    if (performance.now() - sliceStart > 12) {
-      await new Promise(r => setTimeout(r));
-      if (run !== dayRun) return; // a newer day or search took over
-      sliceStart = performance.now();
-    }
-  }
   updateAllShadeStatus();
+  fillLightRanges(); // background, progressive — deliberately not awaited
 
   const hasLibrary = await loadOpeningHours();
   if (run !== dayRun || !hasLibrary) return;
   list.forEach(cafe => { cafe.openIntervals = findOpenIntervals(cafe, day); });
   updateAllShadeStatus();
+}
+
+// Day-scoped input for the light-range scan, shared by all venues. Replaced by
+// every updateDayInfo; a scan that started on an older ctx discards its result.
+let lightCtx = null;
+
+// Compute one venue's sun times immediately — selection should show times at
+// once, without waiting for the background fill to reach this venue.
+function ensureLightRanges(cafe) {
+  const ctx = lightCtx;
+  if (!cafe || cafe.lightRanges || !ctx || ctx.day !== selectedDay()) return;
+  if (map.getZoom() < SHADOW_MIN_ZOOM) return; // no building data to scan against
+  const ranges = findLightRanges(cafe, ctx.steps, ctx.offsetAt);
+  if (lightCtx === ctx) cafe.lightRanges = ranges;
+}
+
+// Scan sun times for the venues that need them, one at a time with short yields
+// so the page stays responsive. Hidden venues are skipped until they become
+// visible; a newer day or search replaces lightCtx and the scan re-reads state
+// every venue, so stale results are discarded instead of cancelling mid-scan.
+let fillRunning = false;
+async function fillLightRanges() {
+  if (fillRunning) return; // a pass is already running and re-reads state every venue
+  fillRunning = true;
+  try {
+    let sliceStart = performance.now();
+    for (;;) {
+      const ctx = lightCtx;
+      const cafe = ctx && map.getZoom() >= SHADOW_MIN_ZOOM &&
+        cafes.find(c => !c.lightRanges && (c === selectedCafe || isVisible(c)));
+      if (!cafe) break; // nothing (left) to compute
+      const ranges = findLightRanges(cafe, ctx.steps, ctx.offsetAt);
+      if (lightCtx !== ctx) continue; // day or search changed mid-scan; discard and re-read
+      cafe.lightRanges = ranges;
+      if (performance.now() - sliceStart > 12) {
+        await new Promise(r => setTimeout(r));
+        sliceStart = performance.now();
+        updateAllShadeStatusThrottled(); // badges fill in as times arrive
+      }
+    }
+  } finally {
+    fillRunning = false;
+  }
+  updateAllShadeStatusThrottled();
 }
 
 // Returns [{ shade, from, to }] for the times with full ('sunny') or 'dappled' sun, in
@@ -1368,12 +1435,14 @@ function toggleCategory(cat) {
     chip.classList.toggle('active', activeCategories.has(chip.dataset.category));
   });
   applyFilter();
+  fillLightRanges(); // newly visible venues get their sun times scanned
 }
 
 // ─────────────────────────────────────────────────────────────
 // Render cafes onto map + sidebar
 // ─────────────────────────────────────────────────────────────
 function clearCafes() {
+  hideSearchArea();
   cafes.forEach(c => { c.marker.remove(); c.popup.remove(); });
   cafes = [];
   selectedCafe = null;
@@ -1488,6 +1557,7 @@ function selectCafe(cafe) {
     selectedCafe.popup.remove();
   }
   selectedCafe = cafe;
+  ensureLightRanges(cafe); // times in the popup/panel immediately, not after the background fill
   cafe?.markerEl.classList.add('selected');
   cafe?.card.classList.add('selected');
   showSelectedVenue();
@@ -1691,6 +1761,7 @@ $('open-pill').addEventListener('click', () => {
   $('open-pill').classList.toggle('active', hideClosed);
   $('open-pill').setAttribute('aria-pressed', String(hideClosed));
   applyFilter();
+  fillLightRanges();
 });
 
 document.querySelectorAll('.pill[data-filter]').forEach(pill => {
@@ -1703,6 +1774,7 @@ document.querySelectorAll('.pill[data-filter]').forEach(pill => {
     pill.setAttribute('aria-pressed', 'true');
     activeFilter = pill.dataset.filter;
     applyFilter();
+    fillLightRanges();
   });
 });
 
@@ -1710,23 +1782,6 @@ document.querySelectorAll('.pill[data-filter]').forEach(pill => {
 // Search button
 // ─────────────────────────────────────────────────────────────
 $('search-btn').addEventListener('click', async () => {
-  if (!isZoomSufficient()) {
-    // Compute the zoom level where the viewport just fits within the 1.5 km cap.
-    // At zoom z, the viewport width in metres ≈ 2 * MAX_KM * 1000, so we solve for z.
-    const center = map.getCenter();
-    const latRad = center.lat * Math.PI / 180;
-    const MAX_KM = 1;
-    // metres per pixel at zoom z: (2π * R * cos(lat)) / (256 * 2^z)
-    // We want the full viewport width (canvas width px) to equal 2*MAX_KM*1000 m
-    const R = 6378137;
-    const canvasW = map.getCanvas().clientWidth;
-    const canvasH = map.getCanvas().clientHeight;
-    const targetSpanM = MAX_KM * 1000 * 2; // diameter
-    const mPerPxNeeded = targetSpanM / Math.min(canvasW, canvasH);
-    const targetZoom = Math.log2((2 * Math.PI * R * Math.cos(latRad)) / (256 * mPerPxNeeded));
-    map.flyTo({ zoom: Math.floor(targetZoom * 10) / 10 + 1, center });
-    return;
-  }
   const btn = $('search-btn');
   btn.disabled = true;
   btn.textContent = 'Searching…';
@@ -1743,19 +1798,24 @@ $('search-btn').addEventListener('click', async () => {
     if (forCity !== city) return;
 
     if (venues.length === 0) {
-      showStatus('No venues with outdoor seating found in this area.');
       clearCafes();
+      showSearchArea(area);
+      showStatus('No venues with outdoor seating found in this area.');
       return;
     }
 
     venueBuildings = buildings;
     renderCafes(venues, terraces);
+    showSearchArea(area);
     updateAllShadeStatus();
+    // Below SHADOW_MIN_ZOOM the tiles carry no building footprints, so shade
+    // cannot be computed — say so instead of marking everything sunny.
+    const zoomHint = map.getZoom() < SHADOW_MIN_ZOOM ? ' Zoom in to see sun and shade.' : '';
     if (outdatedSince) {
       const day = new Date(outdatedSince).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      showStatus(`The venue servers are not responding, so this is your saved copy from ${day}.`, 6000);
+      showStatus(`The venue servers are not responding, so this is your saved copy from ${day}.${zoomHint}`, 6000);
     } else {
-      showStatus(`Found ${venues.length} venues.`);
+      showStatus(`Found ${venues.length} venues.${zoomHint}`);
     }
     updateDayInfo();
     loadVenueTrees(area);
@@ -1903,6 +1963,7 @@ map.on('idle', () => {
   updateSunInfo();
   updateShadows();
   updateTrees();
+  fillLightRanges(); // zooming in makes building data available for the sun-time scan
 });
 
 // ─────────────────────────────────────────────────────────────
