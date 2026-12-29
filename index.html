@@ -225,7 +225,10 @@
       cursor: pointer;
     }
     #calendar button:hover { background: rgba(255,255,255,0.07); }
-    #calendar button:focus-visible, #date-btn:focus-visible { outline: 1px solid var(--amber); outline-offset: 1px; }
+    #calendar button:focus-visible, #date-btn:focus-visible, .pill:focus-visible,
+    .cafe-card:focus-visible, .cafe-marker:focus-visible, .place-item:focus-visible {
+      outline: 1px solid var(--amber); outline-offset: 1px;
+    }
     .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
     .cal-title { font-family: "Cormorant Garamond", Georgia, serif; font-size: 18px; font-style: italic; }
     #calendar .cal-step { width: 32px; height: 32px; color: var(--amber); font-size: 18px; line-height: 1; }
@@ -377,6 +380,7 @@
       align-items: center;
     }
     .pill {
+      appearance: none;
       background: none;
       border: none;
       font-family: inherit;
@@ -878,10 +882,10 @@
   <button id="search-btn">Search venues</button>
 
   <div id="filter-pills">
-    <span class="pill active" data-filter="all">All</span>
-    <span class="pill" data-filter="sunny">☀ In sun</span>
-    <span class="pill" data-filter="shady">☁ In shade</span>
-    <span class="pill" id="open-pill" title="Venues with unknown hours stay visible">Hide closed</span>
+    <button type="button" class="pill active" data-filter="all" aria-pressed="true">All</button>
+    <button type="button" class="pill" data-filter="sunny" aria-pressed="false">☀ In sun</button>
+    <button type="button" class="pill" data-filter="shady" aria-pressed="false">☁ In shade</button>
+    <button type="button" class="pill" id="open-pill" aria-pressed="false" title="Venues with unknown hours stay visible">Hide closed</button>
   </div>
 
   <span id="night-badge">🌙 Night</span>
@@ -913,7 +917,7 @@
   </div>
 </div>
 
-<div id="status" class="hidden">Loading…</div>
+<div id="status" class="hidden" role="status" aria-live="polite">Loading…</div>
 
 <script>
 // ─────────────────────────────────────────────────────────────
@@ -1025,12 +1029,43 @@ function fromCityTime(day, mins) {
     const b = toCityTime(new Date(t));
     t += wall - (Date.parse(`${b.day}T00:00Z`) + b.mins * 60000);
   }
+  // DST gap: the requested wall time never occurs (e.g. 02:30 on spring-forward
+  // day), so the iteration lands beside it. Walk to the nearest instant whose
+  // wall clock reaches the requested time, so calculation and display agree.
+  const wallAt = t => {
+    const b = toCityTime(new Date(t));
+    return Date.parse(`${b.day}T00:00Z`) + b.mins * 60000;
+  };
+  if (wallAt(t) > wall) {
+    const origin = t;
+    for (let back = 1; back <= 180; back++) {
+      const cand = origin - back * 60000;
+      if (wallAt(cand) < wall) break;
+      t = cand;
+    }
+  } else if (wallAt(t) < wall) {
+    const origin = t;
+    for (let fwd = 1; fwd <= 180; fwd++) {
+      const cand = origin + fwd * 60000;
+      if (wallAt(cand) >= wall) { t = cand; break; }
+    }
+  }
   return new Date(t);
 }
 
 function selectedDay() { return $('date-input').value || toCityTime(new Date()).day; }
 function selectedMins() { return parseInt($('time-slider').value); }
 function getSelectedDate() { return fromCityTime(selectedDay(), selectedMins()); }
+
+// On DST-gap days the picked wall time may not exist; fromCityTime() then resolves
+// to the nearest valid instant. Snap the controls to it, so the displayed time
+// always matches what is calculated. No-op on all other days.
+function snapTimeToResolved() {
+  const resolved = toCityTime(getSelectedDate());
+  if (resolved.day !== selectedDay() || resolved.mins === selectedMins()) return;
+  $('time-slider').value = resolved.mins;
+  $('time-display').textContent = minutesToHHMM(resolved.mins);
+}
 
 // ─────────────────────────────────────────────────────────────
 // Initialize date/time controls
@@ -1327,7 +1362,7 @@ function computeShadows() {
   const source = map.getSource('building-shadows');
   source.play();
   map.once('render', () => source.pause());
-  updateAllShadeStatus();
+  updateAllShadeStatusThrottled();
 }
 
 // Soft edges: the average of several slightly shifted copies. (The canvas blur filter
@@ -1536,6 +1571,7 @@ out geom;
 const SLOW_AFTER_MS = 3000;
 const GIVE_UP_AFTER_MS = 12000;     // per request
 const NO_NEW_ROUND_AFTER_MS = 15000;
+const OVERALL_DEADLINE_MS = 25000;     // whole operation, all retry rounds included
 const TROUBLE_MS = 5 * 60 * 1000;   // how long a server that failed or was slow goes to the back
 const troubledAt = new Map();       // server -> time
 
@@ -1543,25 +1579,32 @@ async function queryOverpass(query, { retryDelays = [0, 2000, 4000], quiet = fal
   const body = 'data=' + encodeURIComponent(query);
   const notify = msg => { if (!quiet) showStatus(msg, 0); };
   const startedAt = Date.now();
+  const deadline = new AbortController();
+  const deadlineTimer = setTimeout(() => deadline.abort(), OVERALL_DEADLINE_MS);
 
-  for (const delay of retryDelays) {
-    if (delay > 0) {
-      if (Date.now() - startedAt > NO_NEW_ROUND_AFTER_MS) break;
-      notify('The venue servers are busy, trying again…');
-      await new Promise(r => setTimeout(r, delay));
+  try {
+    for (const delay of retryDelays) {
+      if (deadline.signal.aborted) break;
+      if (delay > 0) {
+        if (Date.now() - startedAt > NO_NEW_ROUND_AFTER_MS) break;
+        notify('The venue servers are busy, trying again…');
+        await new Promise(r => setTimeout(r, delay));
+      }
+      try {
+        return await askServers(body, () => notify('This is taking longer than usual, trying another server…'), deadline.signal);
+      } catch (err) {
+        console.warn('[overpass]', err.message);
+      }
     }
-    try {
-      return await askServers(body, () => notify('This is taking longer than usual, trying another server…'));
-    } catch (err) {
-      console.warn('[overpass]', err.message);
-    }
+    throw new Error(navigator.onLine === false
+      ? 'You seem to be offline.'
+      : 'The venue servers are not responding. Please try again in a minute.');
+  } finally {
+    clearTimeout(deadlineTimer);
   }
-  throw new Error(navigator.onLine === false
-    ? 'You seem to be offline.'
-    : 'The venue servers are not responding. Please try again in a minute.');
 }
 
-function askServers(body, onSlow) {
+function askServers(body, onSlow, parentSignal) {
   const trouble = server => {
     const at = troubledAt.get(server) ?? 0;
     return Date.now() - at < TROUBLE_MS ? at : 0;
@@ -1573,10 +1616,13 @@ function askServers(body, onSlow) {
   return new Promise((resolve, reject) => {
     const askNext = () => {
       clearTimeout(slowTimer);
+      if (parentSignal?.aborted) return reject(new Error('overall deadline reached'));
       if (requests.length === servers.length) return;
       const server = servers[requests.length];
       const request = new AbortController();
       requests.push(request);
+      // The overall deadline aborts every request still in flight
+      parentSignal?.addEventListener('abort', () => request.abort(), { once: true });
       const limit = setTimeout(() => request.abort(), GIVE_UP_AFTER_MS);
       if (requests.length < servers.length) {
         slowTimer = setTimeout(() => {
@@ -1850,6 +1896,26 @@ function updateAllShadeStatus() {
   });
   sortCards();
   applyFilter();
+}
+
+// Shadows redraw every animation frame while the slider moves, but venue statuses,
+// cards and sorting don't need that rate: coalesce them to ~8 updates a second,
+// with a trailing call so the final slider position is always reflected.
+let shadeStatusAt = 0, shadeStatusTimer = null;
+function updateAllShadeStatusThrottled() {
+  const wait = 120 - (performance.now() - shadeStatusAt);
+  if (wait <= 0) {
+    clearTimeout(shadeStatusTimer);
+    shadeStatusTimer = null;
+    shadeStatusAt = performance.now();
+    updateAllShadeStatus();
+  } else if (!shadeStatusTimer) {
+    shadeStatusTimer = setTimeout(() => {
+      shadeStatusTimer = null;
+      shadeStatusAt = performance.now();
+      updateAllShadeStatus();
+    }, wait);
+  }
 }
 
 function updateCafeVisuals(cafe) {
@@ -2481,6 +2547,16 @@ function renderCafes(elements, terraces) {
       selectCafe(cafe);
       flyToVisible(cafe, 16);
     });
+
+    // Keyboard: cards and markers are focusable and open on Enter/Space
+    for (const node of [card, markerEl]) {
+      node.tabIndex = 0;
+      node.setAttribute('role', 'button');
+      node.setAttribute('aria-label', `${name}, ${amenity}`);
+      node.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); node.click(); }
+      });
+    }
   });
 
   buildCategoryFilters();
@@ -2711,13 +2787,18 @@ function applyFilter() {
 $('open-pill').addEventListener('click', () => {
   hideClosed = !hideClosed;
   $('open-pill').classList.toggle('active', hideClosed);
+  $('open-pill').setAttribute('aria-pressed', String(hideClosed));
   applyFilter();
 });
 
 document.querySelectorAll('.pill[data-filter]').forEach(pill => {
   pill.addEventListener('click', () => {
-    document.querySelectorAll('.pill[data-filter]').forEach(p => p.classList.remove('active'));
+    document.querySelectorAll('.pill[data-filter]').forEach(p => {
+      p.classList.remove('active');
+      p.setAttribute('aria-pressed', 'false');
+    });
     pill.classList.add('active');
+    pill.setAttribute('aria-pressed', 'true');
     activeFilter = pill.dataset.filter;
     applyFilter();
   });
@@ -2790,6 +2871,7 @@ $('search-btn').addEventListener('click', async () => {
 // ─────────────────────────────────────────────────────────────
 let timeFrame = 0;
 $('time-slider').addEventListener('input', () => {
+  snapTimeToResolved();
   $('time-display').textContent = minutesToHHMM(selectedMins());
   // At most one recalculation per frame, however fast the slider moves
   cancelAnimationFrame(timeFrame);
@@ -2911,6 +2993,7 @@ $('date-input').addEventListener('click', () => {
 });
 
 $('date-input').addEventListener('change', () => {
+  snapTimeToResolved();
   updateDateButton();
   updateSunInfo();
   updateTreeColors();
@@ -3026,13 +3109,16 @@ function renderPlaceResults(items) {
   }
 
   placeResults.innerHTML = items.map((item, i) => {
-    return `<div class="place-item" data-index="${i}">
+    return `<div class="place-item" data-index="${i}" tabindex="0" role="button">
       <span class="place-item-name">${escapeHtml(item.name)}</span>
       <span class="place-item-detail">${escapeHtml(item.detail)}</span>
     </div>`;
   }).join('');
 
   placeResults.querySelectorAll('.place-item').forEach((el, i) => {
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
+    });
     el.addEventListener('click', () => {
       const item = items[i];
       placeInput.blur(); // closes the phone keyboard
