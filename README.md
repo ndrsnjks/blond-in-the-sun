@@ -2,7 +2,7 @@
 
 **Find a bar or cafe in the sun (or in the shade).**
 
-Live app: **https://magical-chaja-4a23fa.netlify.app/**
+Live app: **https://blondinthesun.netlify.app/**
 
 Blond in the Sun is an interactive map that shows you which cafes and bars
 currently have a sunny (or shady) spot. Pick a city, a date, and a time of

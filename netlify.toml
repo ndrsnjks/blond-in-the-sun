@@ -19,6 +19,15 @@
   [headers.values]
     Cache-Control = "public, max-age=86400"
 
+# Netlify serves .webmanifest as application/octet-stream by default, which
+# browsers reject for installability (especially with nosniff) — set the
+# correct manifest MIME type explicitly.
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json"
+    Cache-Control = "public, max-age=3600"
+
 # NOTE: app JS/CSS intentionally keep Netlify's default must-revalidate.
 # Long-lived asset caching caused version skew (fresh HTML + stale CSS/JS),
 # which broke the layout when the icon sprite shipped. These files are small;
