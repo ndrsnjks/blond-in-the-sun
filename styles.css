@@ -620,6 +620,7 @@
     .maplibregl-popup-tip { border-top-color: var(--bg) !important; }
     .popup-name { font-weight: 600; margin-bottom: 4px; }
     .popup-detail { color: #888; font-size: 11px; line-height: 1.5; }
+    .maps-link { color: var(--amber); }
 
     /* ── Phone layout ──────────────────────────────────────────
        One slim top row, the map, and a bottom panel with the controls. The map ends

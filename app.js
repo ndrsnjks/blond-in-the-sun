@@ -1555,10 +1555,24 @@ function venueDetails(cafe) {
   ].filter(Boolean);
 }
 
+// Google Maps search link (official Maps URLs syntax). Query is the venue name
+// plus its address from OSM addr:* tags; when those are missing — common in OSM —
+// fall back to name + exact coordinates so the pin still lands on the right spot.
+function googleMapsUrl(cafe) {
+  const t = cafe.tags || {};
+  const street = [t['addr:street'], t['addr:housenumber']].filter(Boolean).join(' ');
+  const address = [street, t['addr:postcode'], t['addr:city']].filter(Boolean).join(' ');
+  const query = address
+    ? `${cafe.name}, ${address}`
+    : `${cafe.name} ${cafe.lat.toFixed(6)},${cafe.lng.toFixed(6)}`;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
 function popupHtml(cafe) {
   const lines = [cafe.amenity, sunText(cafe), ...venueDetails(cafe)];
   return `<div class="popup-name">${escapeHtml(cafe.name)}</div>
-    <div class="popup-detail">${lines.map(escapeHtml).join('<br>')}</div>`;
+    <div class="popup-detail">${lines.map(escapeHtml).join('<br>')}</div>
+    <div class="popup-detail"><a class="maps-link" href="${escapeHtml(googleMapsUrl(cafe))}" target="_blank" rel="noopener">Open in Google Maps ↗</a></div>`;
 }
 
 function selectCafe(cafe) {
@@ -1584,7 +1598,8 @@ function showSelectedVenue() {
       <button id="venue-close" aria-label="Back to the list">✕</button>
     </div>
     <div class="venue-sun ${cafe.shade}">${escapeHtml(sunText(cafe))}</div>
-    <div class="venue-lines">${[cafe.amenity, ...venueDetails(cafe)].map(escapeHtml).join('<br>')}</div>`;
+    <div class="venue-lines">${[cafe.amenity, ...venueDetails(cafe)].map(escapeHtml).join('<br>')}</div>
+    <div class="venue-lines"><a class="maps-link" href="${escapeHtml(googleMapsUrl(cafe))}" target="_blank" rel="noopener">Open in Google Maps ↗</a></div>`;
 }
 
 // Center a venue in the part of the map that the panel doesn't cover
