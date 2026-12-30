@@ -1761,7 +1761,14 @@ function panelHeights() {
   return { closed: main - $('map').clientHeight, open: Math.round(main * 0.64), full: main - 10 };
 }
 
-phoneLayout.addEventListener('change', placeControls);
+phoneLayout.addEventListener('change', () => {
+  placeControls();
+  // The install banner is mobile-only: re-evaluate it on every layout change,
+  // so a banner shown while narrow disappears again when the window is widened.
+  // (Runs only on actual change events, after the whole module has evaluated.)
+  if (phoneLayout.matches) maybeShowInstallBanner();
+  else hideInstallBanner();
+});
 placeControls();
 
 // ─────────────────────────────────────────────────────────────

@@ -190,6 +190,7 @@ const state = {
   offline: false,
 };
 
+const mediaListeners = [];
 window.matchMedia = q => ({
   media: q,
   get matches() {
@@ -197,8 +198,10 @@ window.matchMedia = q => ({
     if (q.includes('display-mode')) return state.standalone;
     return false;
   },
-  addEventListener() {}, removeEventListener() {},
+  addEventListener(t, cb) { if (t === 'change') mediaListeners.push(cb); },
+  removeEventListener() {},
 });
+const fireMediaChange = () => mediaListeners.forEach(cb => cb());
 
 // jsdom has no canvas package — a no-op 2d context is enough for the shadow drawing code
 function makeCtx() {
@@ -493,6 +496,15 @@ $('time-slider').value = '720';
   window.dispatchEvent(ev);
   check('mobile preventDefaults the mini-infobar', ev.defaultPrevented);
   check('mobile banner shows once armed and offered', !$('install-banner').classList.contains('hidden'));
+
+  // Resizing must re-evaluate the mobile-only banner (regression: it used to
+  // stay visible and unstyled when the window was widened)
+  state.phone = false;
+  fireMediaChange();
+  check('widening to desktop hides the banner', $('install-banner').classList.contains('hidden'));
+  state.phone = true;
+  fireMediaChange();
+  check('narrowing back to mobile re-offers the banner', !$('install-banner').classList.contains('hidden'));
 
   $('install-btn').click();
   await sleep(20);
