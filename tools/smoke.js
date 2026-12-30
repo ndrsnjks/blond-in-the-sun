@@ -148,6 +148,12 @@ const toml = read('netlify.toml');
   if (missing.length) console.log('  missing files:', missing.join(', '));
 }
 {
+  const imports = [...appJs.matchAll(/from '\.\/([a-z]+\.js)'/g)].map(m => m[1]);
+  const missing = imports.filter(f => !html.includes(`rel="modulepreload" href="${f}"`));
+  check(`all ${imports.length} statically imported modules are modulepreloaded`, imports.length === 3 && missing.length === 0);
+  if (missing.length) console.log('  not preloaded:', missing.join(', '));
+}
+{
   const manifest = JSON.parse(read('manifest.webmanifest'));
   let ok = true;
   for (const icon of manifest.icons) {
@@ -206,6 +212,8 @@ const state = {
   bounds: { s: 52.4949, w: 13.4188, n: 52.5029, e: 13.4268 },
   hang: { openmeteo: false, photon: false },
   offline: false,
+  overpassDelayMs: 0,
+  fetchLog: [],
 };
 
 const mediaListeners = [];
@@ -285,6 +293,8 @@ const hang = signal => new Promise((_, rej) => {
 });
 window.fetch = async (url, opts = {}) => {
   const u = String(url);
+  state.fetchLog.push({ url: u, body: String(opts.body || '') });
+  if (u.includes('overpass') && state.overpassDelayMs) await sleep(state.overpassDelayMs);
   if (u.includes('api.open-meteo.com')) {
     if (state.hang.openmeteo) return hang(opts.signal);
     return jsonRes({ hourly: { time: [], cloud_cover: [] } });
@@ -485,6 +495,61 @@ await sleep(1000);
   check('zooming in fills in sun times lazily',
     badges.some(t => /Sunny until|In sun/.test(t)) && !badges.every(t => t.includes('Unknown')));
 }
+
+// ── Stale-while-revalidate venue cache ──
+const staleVenues = [
+  { id: 1, lat: 52.4981, lon: 13.4211, tags: { amenity: 'cafe', name: 'Cafe A (saved)', outdoor_seating: 'yes' } },
+  { id: 99, lat: 52.4980, lon: 13.4210, tags: { amenity: 'bar', name: 'Old Bar Y', outdoor_seating: 'yes' } }
+];
+const seedSavedCopy = async ageMs => {
+  cacheStores.set('map-data-v1', new Map()); // clear newer copies so this one wins
+  const store = await window.caches.open('map-data-v1');
+  await store.put(
+    `/saved-map-data?kind=venues&s=52.49&w=13.41&n=52.51&e=13.43&savedAt=${Date.now() - ageMs}`,
+    new window.Response(JSON.stringify(staleVenues)));
+};
+const venueFetches = () => state.fetchLog.filter(f => f.body.includes('outdoor_seating')).length;
+const cardNames = () => [...document.querySelectorAll('#cafe-list .cafe-name')].map(n => n.textContent);
+
+// A: a stale copy renders instantly; the background refresh swaps in, selection survives
+await seedSavedCopy(2 * 86400000); // 2 days old: stale, but within the 30-day keep
+state.overpassDelayMs = 1500; // slow network, so the stale-first render is observable
+$('search-btn').click();
+await sleep(400);
+check('SWR: stale saved copy renders without waiting for the network',
+  cardNames().join('|') === 'Cafe A (saved)|Old Bar Y');
+check('SWR: status explains the saved copy is being refreshed',
+  $('status').textContent.includes('saved copy') && $('status').textContent.includes('checking for updates'));
+check('SWR: the background refresh has started', venueFetches() > 0);
+document.querySelectorAll('.cafe-marker')[0].click(); // select saved venue id 1
+await sleep(2300); // refresh (1.5 s) + processing
+check('SWR: fresh results replace the saved copy',
+  cardNames().length === 6 && cardNames().includes('Cafe A') && !cardNames().some(n => n.includes('(saved)')));
+check('SWR: status reports the update', $('status').textContent.includes('updated'));
+const selectedCard = document.querySelector('#cafe-list .cafe-card.selected');
+check('SWR: the selection survives the swap',
+  Boolean(selectedCard) && selectedCard.getAttribute('aria-label').startsWith('Cafe A'));
+state.overpassDelayMs = 0;
+
+// C: a fresh saved copy (< 24 h) is used as-is — no venue request at all
+const fetchesBefore = venueFetches();
+$('search-btn').click();
+await sleep(600);
+check('SWR: a fresh copy serves the repeat search without any venue request',
+  cardNames().length === 6 && venueFetches() === fetchesBefore && $('status').textContent === 'Found 6 venues.');
+
+// B: when the refresh fails, the saved copy stays and the status says so
+await seedSavedCopy(2 * 86400000);
+state.offline = true;
+$('search-btn').click();
+await sleep(400);
+check('SWR offline: the saved copy still renders instantly',
+  cardNames().join('|') === 'Cafe A (saved)|Old Bar Y');
+await sleep(8000); // retry rounds at 0 + 2 s + 4 s, then the refresh gives up
+check('SWR offline: the saved copy stays and the status says the servers did not answer',
+  cardNames().join('|') === 'Cafe A (saved)|Old Bar Y' &&
+  $('status').textContent.includes('not responding') && $('status').textContent.includes('saved copy'));
+state.offline = false;
 
 // ── DST gap: the controls snap to the resolved time ──
 $('date-input').value = '2026-03-29';

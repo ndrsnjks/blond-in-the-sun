@@ -21,6 +21,15 @@
   <link rel="preconnect" href="https://unpkg.com" crossorigin />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <!-- DNS-only hints for the data APIs (all allowed in the CSP connect-src) -->
+  <link rel="dns-prefetch" href="https://overpass-api.de" />
+  <link rel="dns-prefetch" href="https://overpass.kumi.systems" />
+  <link rel="dns-prefetch" href="https://maps.mail.ru" />
+  <link rel="dns-prefetch" href="https://overpass.private.coffee" />
+  <link rel="dns-prefetch" href="https://photon.komoot.io" />
+  <link rel="dns-prefetch" href="https://api.open-meteo.com" />
+  <link rel="dns-prefetch" href="https://gdi.berlin.de" />
+  <link rel="dns-prefetch" href="https://opendata.paris.fr" />
   <title>Blond in the Sun</title>
 
   <!-- Typeface -->
@@ -37,6 +46,9 @@
           integrity="sha384-oiKvfHOCwLd5BVeyS4Zc1WW9KNRFXyXCkijYVrNbvw6BzoPFC+HiHzZi8FlRAvQ3" crossorigin="anonymous"></script>
 
   <link rel="modulepreload" href="app.js" />
+  <link rel="modulepreload" href="time.js" />
+  <link rel="modulepreload" href="geo.js" />
+  <link rel="modulepreload" href="util.js" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>

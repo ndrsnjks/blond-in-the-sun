@@ -19,7 +19,9 @@ Currently covers **Berlin**, **Paris** and **Warsaw**.
 - ☁️ Cloud cover taken into account — overcast skies soften the shadows
 - 🔎 Venue search from OpenStreetMap (cafes, bars, restaurants) with opening hours.
   Works at any zoom: it covers ~1 km around the map center, shown as a dashed
-  rectangle; sun/shade badges need zoom ≥ 14, where building data exists
+  rectangle; sun/shade badges need zoom ≥ 14, where building data exists.
+  Repeat searches are instant from a copy saved in the browser — stale copies
+  refresh quietly in the background and swap in when fresh data arrives
 - 🏷️ Filters: all / in sun / in shade / hide closed
 - 📍 Place search and geolocation
 - 📲 Installable PWA — add to home screen on Android/iOS; the app shell works

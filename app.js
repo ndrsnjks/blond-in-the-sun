@@ -532,7 +532,7 @@ function hideSearchArea() {
 
 // Venues with any kind of outdoor seating, plus terraces mapped as their own shape
 async function fetchCafes(area) {
-  const { elements, outdatedSince } = await loadArea('venues', area, wide => {
+  const { elements, outdatedSince, refresh } = await loadArea('venues', area, (wide, { quiet = false } = {}) => {
     const bbox = `${wide.s},${wide.w},${wide.n},${wide.e}`;
     return queryOverpass(`
 [out:json][timeout:15][maxsize:33554432];
@@ -543,15 +543,19 @@ async function fetchCafes(area) {
 out center;
 way["leisure"="outdoor_seating"](${bbox});
 out geom;
-`);
-  });
+`, { quiet });
+  }, { swr: true });
   const isTerrace = el => el.tags?.leisure === 'outdoor_seating' && el.geometry;
-  return {
-    venues: elements.filter(el => !isTerrace(el))
+  const mapElements = els => ({
+    venues: els.filter(el => !isTerrace(el))
       .map(el => ({ ...el, lat: el.lat ?? el.center?.lat, lon: el.lon ?? el.center?.lon }))
       .filter(({ lat, lon }) => lat >= area.s && lat <= area.n && lon >= area.w && lon <= area.e),
-    terraces: elements.filter(isTerrace),
-    outdatedSince
+    terraces: els.filter(isTerrace)
+  });
+  return {
+    ...mapElements(elements),
+    outdatedSince,
+    refresh: refresh ? refresh.then(els => (els ? mapElements(els) : null)).catch(() => null) : null
   };
 }
 
@@ -662,13 +666,23 @@ const SAVED_MAX_ENTRIES = 40;
 const EXTRA_AREA = 0.15; // load a bit more on each side, so small map moves stay covered
 
 // Everything of one kind in an area, possibly with some extra around it.
-// `outdatedSince` is set when it's an older saved copy because no server answered.
-async function loadArea(kind, area, load) {
+// `outdatedSince` is set when an older saved copy is served. With `swr`, a stale
+// saved copy is returned immediately and `refresh` resolves to the fresh elements
+// (or null when no server answered) after a quiet background revalidation.
+async function loadArea(kind, area, load, { swr = false } = {}) {
   const saved = await findSaved(kind, area);
   if (saved && Date.now() - saved.savedAt < SAVED_FRESH_MS) return { elements: saved.elements, area: saved.area };
 
   const padLat = (area.n - area.s) * EXTRA_AREA, padLng = (area.e - area.w) * EXTRA_AREA;
   const wide = { s: area.s - padLat, w: area.w - padLng, n: area.n + padLat, e: area.e + padLng };
+
+  if (swr && saved) {
+    const refresh = load(wide, { quiet: true })
+      .then(elements => { saveArea(kind, wide, elements); return elements; })
+      .catch(() => null);
+    return { elements: saved.elements, area: saved.area, outdatedSince: saved.savedAt, refresh };
+  }
+
   try {
     const elements = await load(wide);
     saveArea(kind, wide, elements); // no need to wait for it
@@ -1818,8 +1832,10 @@ document.querySelectorAll('.pill[data-filter]').forEach(pill => {
 // ─────────────────────────────────────────────────────────────
 // Search button
 // ─────────────────────────────────────────────────────────────
+let searchSerial = 0; // a background refresh may only swap into the newest search
 $('search-btn').addEventListener('click', async () => {
   const btn = $('search-btn');
+  const serial = ++searchSerial;
   btn.disabled = true;
   btn.textContent = 'Searching…';
   showStatus('Fetching venues from OpenStreetMap…', 0);
@@ -1830,33 +1846,59 @@ $('search-btn').addEventListener('click', async () => {
     // Read buildings right away, in case the map moves while venues are loading
     const area = getSearchBbox();
     const buildings = collectBuildings(area);
-    const { venues, terraces, outdatedSince } = await fetchCafes(area);
+    const { venues, terraces, outdatedSince, refresh } = await fetchCafes(area);
 
     if (forCity !== city) return;
 
-    if (venues.length === 0) {
+    // Below SHADOW_MIN_ZOOM the tiles carry no building footprints, so shade
+    // cannot be computed — say so instead of marking everything sunny.
+    const zoomHint = map.getZoom() < SHADOW_MIN_ZOOM ? ' Zoom in to see sun and shade.' : '';
+    const day = outdatedSince ? new Date(outdatedSince).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+
+    const showResults = (list, terraceList, msg, ms) => {
+      venueBuildings = buildings;
+      renderCafes(list, terraceList);
+      showSearchArea(area);
+      updateAllShadeStatus();
+      showStatus(msg, ms);
+      updateDayInfo();
+      loadVenueTrees(area);
+    };
+
+    if (venues.length === 0 && !refresh) {
       clearCafes();
       showSearchArea(area);
       showStatus('No venues with outdoor seating found in this area.');
       return;
     }
 
-    venueBuildings = buildings;
-    renderCafes(venues, terraces);
-    showSearchArea(area);
-    updateAllShadeStatus();
-    // Below SHADOW_MIN_ZOOM the tiles carry no building footprints, so shade
-    // cannot be computed — say so instead of marking everything sunny.
-    const zoomHint = map.getZoom() < SHADOW_MIN_ZOOM ? ' Zoom in to see sun and shade.' : '';
-    if (outdatedSince) {
-      const day = new Date(outdatedSince).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      showStatus(`The venue servers are not responding, so this is your saved copy from ${day}.${zoomHint}`, 6000);
+    if (venues.length > 0) {
+      showResults(venues, terraces,
+        outdatedSince ? `Showing your saved copy from ${day} — checking for updates…${zoomHint}` : `Found ${venues.length} venues.${zoomHint}`,
+        outdatedSince ? 0 : 2500);
     } else {
-      showStatus(`Found ${venues.length} venues.${zoomHint}`);
+      clearCafes();
+      showSearchArea(area);
+      showStatus('No venues in your saved copy — checking for updates…', 0);
     }
     armInstallPrompt(); // engaged user — a good moment to offer installing
-    updateDayInfo();
-    loadVenueTrees(area);
+
+    // Stale-while-revalidate: when the background refresh arrives, swap it in —
+    // unless a newer search or a city change made this view obsolete.
+    if (refresh) refresh.then(fresh => {
+      if (serial !== searchSerial || forCity !== city) return;
+      if (!fresh) {
+        if (outdatedSince) showStatus(`The venue servers are not responding, so this is your saved copy from ${day}.${zoomHint}`, 6000);
+        return;
+      }
+      if (fresh.venues.length === 0) {
+        showStatus(outdatedSince ? `No venues found right now — still showing your saved copy from ${day}.` : 'No venues with outdoor seating found in this area.', 5000);
+        return;
+      }
+      const selectedId = selectedCafe?.id;
+      showResults(fresh.venues, fresh.terraces, `Found ${fresh.venues.length} venues — updated.${zoomHint}`, 4000);
+      if (selectedId != null) selectCafe(cafes.find(c => c.id === selectedId) ?? null);
+    });
   } catch (err) {
     console.error(err);
     showStatus(err.message, 6000);
