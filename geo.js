@@ -130,3 +130,17 @@ export function pointInRing(pt, ring) {
   }
   return inside;
 }
+
+// Terrace exposure from per-point states: 'building' (shaded by a building),
+// 'tree' (under a tree crown) or 'open' (clear line to the sun).
+// Building-shaded points don't count; of the rest, at least half under trees
+// means 'dappled' (a tie counts as dappled), otherwise 'sunny' — a single
+// sunlit corner shouldn't flip a mostly shaded terrace to 'sunny'.
+// Buildings blocking every point means 'shady'.
+// Pure so the rule is unit-tested (tools/smoke.js); app.js maps points to states.
+export function classifyExposure(states) {
+  const open = states.filter(s => s !== 'building');
+  if (open.length === 0) return 'shady';
+  const tree = open.filter(s => s === 'tree').length;
+  return tree * 2 >= open.length ? 'dappled' : 'sunny';
+}

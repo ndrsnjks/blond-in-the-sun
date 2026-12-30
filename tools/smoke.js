@@ -105,6 +105,24 @@ check('shadowOffset is null at night',
   check('estimateHeights leaves isolated unknowns at the default', isolated.height === 5);
 }
 
+// classifyExposure — the dappled majority rule (building points ignored, tie = dappled)
+{
+  const C = geo.classifyExposure;
+  check('classifyExposure: buildings everywhere -> shady', C(['building', 'building']) === 'shady');
+  check('classifyExposure: all open -> sunny', C(['open', 'open', 'open']) === 'sunny');
+  check('classifyExposure: all under trees -> dappled', C(['tree', 'tree']) === 'dappled');
+  check('classifyExposure: one open point among trees -> dappled (majority rule)',
+    C(['tree', 'tree', 'tree', 'tree', 'tree', 'tree', 'tree', 'open']) === 'dappled');
+  check('classifyExposure: exact tie -> dappled',
+    C(['tree', 'tree', 'tree', 'tree', 'open', 'open', 'open', 'open']) === 'dappled');
+  check('classifyExposure: minority tree cover -> sunny',
+    C(['tree', 'tree', 'tree', 'open', 'open', 'open', 'open', 'open']) === 'sunny');
+  check('classifyExposure: building points are ignored in the ratio',
+    C(['building', 'building', 'tree', 'open']) === 'dappled' &&
+    C(['building', 'tree', 'open', 'open']) === 'sunny' &&
+    C(['building', 'tree']) === 'dappled');
+}
+
 // ─────────────────────────────────────────────────────────────
 // Part 2 — static integrity
 // ─────────────────────────────────────────────────────────────

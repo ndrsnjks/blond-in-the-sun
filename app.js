@@ -1,6 +1,6 @@
 import { escapeHtml } from './util.js';
 import { minutesToHHMM, toCityTimeIn, fromCityTimeIn, wallDate, dayDate, dayText, addDays, addMonths, weekday } from './time.js';
-import { MAX_SHADOW_RATIO, estimateHeights, ringArea, buildingHeight, shadowOffset, covers, distanceM, pointsAround, pointInPolygon, lineCrossesRing, ringBox, pointInRing } from './geo.js';
+import { MAX_SHADOW_RATIO, estimateHeights, ringArea, buildingHeight, shadowOffset, covers, distanceM, pointsAround, pointInPolygon, lineCrossesRing, ringBox, pointInRing, classifyExposure } from './geo.js';
 
 // time.js takes the time zone explicitly; these wrappers keep every call site
 // unchanged and always use the selected city's zone.
@@ -779,8 +779,11 @@ function matchTerraces(venues, terraces) {
   return matches;
 }
 
-// 'sunny' if any terrace point has a clear line to the sun, 'dappled' if only trees are in
-// the way, 'shady' if buildings block it everywhere
+// Per terrace point: building-shaded points don't count; of the rest, at least
+// half under tree crowns means 'dappled', otherwise 'sunny' (majority rule —
+// a single sunlit corner shouldn't flip a mostly shaded terrace to 'sunny').
+// Buildings blocking every point means 'shady'. The rule itself lives in
+// classifyExposure (geo.js), unit-tested in tools/smoke.js.
 function checkShadeForCafe(cafe, offset) {
   if (!shadowLayerReady) return 'unknown';
   // Building footprints only exist in the tiles from SHADOW_MIN_ZOOM up; below
@@ -789,13 +792,11 @@ function checkShadeForCafe(cafe, offset) {
   if (!offset) return 'shady'; // nighttime
   if (cafe.terracePoints.length === 0) return 'unknown'; // no outdoor spot nearby
 
-  let shade = 'shady';
-  for (const pt of cafe.terracePoints) {
-    if (isShaded(pt, offset, cafe.nearby)) continue;
-    if (!isUnderTrees(pt, offset, cafe.trees)) return 'sunny';
-    shade = 'dappled';
-  }
-  return shade;
+  const states = cafe.terracePoints.map(pt =>
+    isShaded(pt, offset, cafe.nearby) ? 'building'
+    : isUnderTrees(pt, offset, cafe.trees) ? 'tree'
+    : 'open');
+  return classifyExposure(states);
 }
 
 // Buildings tall and close enough to ever shade these points
