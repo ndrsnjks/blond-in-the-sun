@@ -1,0 +1,14 @@
+{
+  "name": "blond-in-the-sun",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Find a bar or cafe in the sun (or in shade) — static PWA, no build step, no runtime dependencies",
+  "scripts": {
+    "test": "node tools/smoke.js && node tools/sw-test.js && node --check app.js && node --check sw.js && node --check time.js && node --check geo.js && node --check util.js"
+  },
+  "devDependencies": {
+    "jsdom": "^29.1.1",
+    "suncalc": "^1.9.0"
+  }
+}

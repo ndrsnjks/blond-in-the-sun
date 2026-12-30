@@ -56,6 +56,20 @@ from `file://`.
 
 Deployed on [Netlify](https://www.netlify.com/) (see `netlify.toml`).
 
+## Tests
+
+```sh
+npm install   # once — dev-only dependencies (jsdom, suncalc)
+npm test
+```
+
+This runs `tools/smoke.js` (pure-module unit tests, static integrity checks,
+and the full app behaviour in jsdom with a fake map and canned network — no
+real requests) and `tools/sw-test.js` (service-worker logic in a Node vm),
+plus syntax checks of all JS files. A GitHub Action runs the same suite on
+every push (`.github/workflows/smoke.yml`). All of this is dev-only: the site
+itself has no build step and no runtime dependencies.
+
 ## Data credits
 
 Venue and building data © [OpenStreetMap](https://www.openstreetmap.org/copyright)
